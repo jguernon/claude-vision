@@ -6,7 +6,10 @@
 //!   --instance NAME   identité « claude-vision-NAME », titre « Claude Vision NAME »
 //!   --account SEL     n'affiche que le compte dont le libellé ou le dossier contient SEL
 //!   --accent COULEUR  couleur du bandeau : blue, red, green, cyan, magenta, brown, gray ou #RRGGBB
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    OnceLock,
+};
 
 use ratatui::style::Color;
 
@@ -76,7 +79,22 @@ pub fn badge() -> Option<String> {
     get().instance.as_ref().map(|n| n.to_uppercase())
 }
 
+/// Couleur imposée pour le prochain rendu (mode serveur : selon le compte affiché).
+static ACCENT_OVERRIDE: AtomicU32 = AtomicU32::new(0);
+
+pub fn set_accent(c: Option<Color>) {
+    let v = match c {
+        Some(Color::Rgb(r, g, b)) => 0x0100_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32,
+        _ => 0,
+    };
+    ACCENT_OVERRIDE.store(v, Ordering::Relaxed);
+}
+
 pub fn accent() -> Color {
+    let v = ACCENT_OVERRIDE.load(Ordering::Relaxed);
+    if v & 0x0100_0000 != 0 {
+        return Color::Rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    }
     get().accent
 }
 

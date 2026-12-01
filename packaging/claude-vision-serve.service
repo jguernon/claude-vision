@@ -1,0 +1,11 @@
+[Unit]
+Description=Claude Vision — serveur de l'app web (Tailscale)
+Documentation=https://github.com/jguernon/claude-vision
+
+[Service]
+ExecStart=%h/.cargo/bin/claude-vision --serve
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=default.target

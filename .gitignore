@@ -1,5 +1,6 @@
 /target/
 /dist/
 /maquette/
+/.cache/
 *.part
 __pycache__/

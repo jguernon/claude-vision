@@ -44,6 +44,8 @@ pub struct AgentState {
     pub finished_ms: Option<i64>,
     pub last_activity_ms: i64,
     pub summary: String,
+    /// date du `.meta.json` lu en dernier (relu quand elle change, jusqu'à `finished`)
+    meta_ms: i64,
 }
 
 impl AgentState {
@@ -90,6 +92,21 @@ pub struct SessionState {
     pub transcript_path: Option<PathBuf>,
     pub agents_dir: Option<PathBuf>,
     pending: HashMap<String, PendingLaunch>,
+    /// derniers titres lus dans le transcript (automatique, `/rename`)
+    ai_title: Option<String>,
+    custom_title: Option<String>,
+}
+
+impl SessionState {
+    /// Sessions de terminal (herdr, VSCodium…) : Claude Code n'enregistre qu'un nom de
+    /// remplacement ; on montre le titre de l'onglet, lu dans le transcript.
+    fn retitle(&mut self) {
+        if self.info.name_derived {
+            if let Some(t) = self.custom_title.as_ref().or(self.ai_title.as_ref()) {
+                self.info.name = t.clone();
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -384,8 +401,18 @@ impl App {
         for f in found {
             if let Some(s) = self.sessions.iter_mut().find(|s| s.info.id == f.id) {
                 s.info.busy = f.busy;
+                s.info.name_derived = f.name_derived;
                 s.info.name = f.name;
+                s.retitle();
                 s.info.updated_at_ms = f.updated_at_ms;
+                // session reprise (`--resume`) dans un autre processus ou un autre terminal
+                // herdr : même identifiant, mais le pid, le terminal et le lien Remote Control
+                // changent ; garder les anciens montrerait un terminal fermé
+                s.info.pid = f.pid;
+                s.info.cwd = f.cwd;
+                s.info.herdr = f.herdr;
+                s.info.herdr_session = f.herdr_session;
+                s.info.bridge = f.bridge;
             } else {
                 self.add_session(f);
             }
@@ -418,6 +445,8 @@ impl App {
             transcript_path: path.clone(),
             agents_dir: path.as_ref().map(|p| p.with_extension("").join("subagents")),
             pending: HashMap::new(),
+            ai_title: None,
+            custom_title: None,
         };
         let idx = self.sessions.len();
         self.sessions.push(st);
@@ -435,6 +464,17 @@ impl App {
             }
             self.sessions[idx].prompts = counts.prompts;
             self.sessions[idx].tools = counts.tools;
+            {
+                // titres de tout le fichier (la fin lue plus haut peut ne pas en contenir)
+                let s = &mut self.sessions[idx];
+                if s.ai_title.is_none() {
+                    s.ai_title = counts.ai_title.clone();
+                }
+                if s.custom_title.is_none() {
+                    s.custom_title = counts.custom_title.clone();
+                }
+                s.retitle();
+            }
             if let Some((text, ts)) = counts.last_prompt {
                 let s = &mut self.sessions[idx];
                 if ts >= s.last_prompt_ms {
@@ -485,19 +525,30 @@ impl App {
             let Some(id) = fname.strip_prefix("agent-").and_then(|s| s.strip_suffix(".meta.json")) else {
                 continue;
             };
-            if self.sessions[si].agents.iter().any(|a| a.id == id) {
-                continue;
-            }
-            let meta: Value = std::fs::read_to_string(&p)
-                .ok()
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or(Value::Null);
             let mtime_ms = std::fs::metadata(&p)
                 .and_then(|m| m.modified())
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_millis() as i64)
                 .unwrap_or(now);
+            if let Some(a) = self.sessions[si].agents.iter_mut().find(|a| a.id == id) {
+                // Claude Code marque `"finished": true` dans le .meta.json quand l'agent s'arrête
+                if a.finished_ms.is_none() && a.meta_ms != mtime_ms {
+                    a.meta_ms = mtime_ms;
+                    let meta: Value = std::fs::read_to_string(&p)
+                        .ok()
+                        .and_then(|t| serde_json::from_str(&t).ok())
+                        .unwrap_or(Value::Null);
+                    if meta["finished"].as_bool() == Some(true) {
+                        a.finished_ms = Some(a.last_activity_ms.max(a.started_ms));
+                    }
+                }
+                continue;
+            }
+            let meta: Value = std::fs::read_to_string(&p)
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or(Value::Null);
             let jsonl = dir.join(format!("agent-{id}.jsonl"));
             let jsonl_ms = std::fs::metadata(&jsonl)
                 .and_then(|m| m.modified())
@@ -510,6 +561,11 @@ impl App {
             let tailer = Tailer::open(&jsonl, if fresh { 1 << 20 } else { 0 });
             let tool_use_id = meta["toolUseId"].as_str().unwrap_or("").to_string();
             let pending = self.sessions[si].pending.remove(&tool_use_id);
+            // lancement hors de la partie relue du transcript : la 1re ligne de l'agent
+            // (son prompt) donne l'heure de départ et la taille envoyée
+            let first = if pending.is_none() { first_line(&jsonl) } else { None };
+            let first_ts = first.as_ref().and_then(|v| v["timestamp"].as_str().and_then(crate::transcript::parse_ts));
+            let first_bytes = first.as_ref().map(|v| crate::transcript::text_of(&v["message"]["content"]).len() as u64).unwrap_or(0);
             let mut a = AgentState {
                 id: id.to_string(),
                 agent_type: meta["agentType"]
@@ -522,16 +578,20 @@ impl App {
                 tailer,
                 names: HashMap::new(),
                 tools: 0,
-                bytes_out: pending.as_ref().map(|p| p.bytes).unwrap_or(0),
+                bytes_out: pending.as_ref().map(|p| p.bytes).unwrap_or(first_bytes),
                 bytes_in: 0,
-                started_ms: pending.as_ref().map(|p| p.ts_ms).unwrap_or(mtime_ms),
+                started_ms: pending.as_ref().map(|p| p.ts_ms).or(first_ts).unwrap_or(mtime_ms),
                 finished_ms: None,
                 last_activity_ms: activity_ms,
                 summary: String::new(),
+                meta_ms: mtime_ms,
             };
             if !fresh {
                 // ancien agent : on ne rejoue pas son historique
                 let _ = a.tailer.poll();
+            }
+            if meta["finished"].as_bool() == Some(true) {
+                a.finished_ms = Some(activity_ms);
             }
             self.sessions[si].agents.push(a);
         }
@@ -584,6 +644,17 @@ impl App {
                         self.sessions[si].last_prompt = p;
                     }
                 }
+                Item::Title { text, custom } => {
+                    if agent_idx.is_none() {
+                        let s = &mut self.sessions[si];
+                        if custom {
+                            s.custom_title = Some(text);
+                        } else {
+                            s.ai_title = Some(text);
+                        }
+                        s.retitle();
+                    }
+                }
                 Item::AgentLaunch { tool_use_id, bytes, ts_ms, .. } => {
                     if agent_idx.is_none() {
                         let s = &mut self.sessions[si];
@@ -595,16 +666,20 @@ impl App {
                         }
                     }
                 }
-                Item::AgentDone { tool_use_id, bytes, summary, ts_ms } => {
+                Item::AgentDone { tool_use_id, agent_id, bytes, summary, ts_ms } => {
                     if agent_idx.is_none() {
-                        if let Some(a) = self.sessions[si]
-                            .agents
-                            .iter_mut()
-                            .find(|a| !a.tool_use_id.is_empty() && a.tool_use_id == tool_use_id)
-                        {
-                            a.finished_ms = Some(ts_ms);
-                            a.bytes_in = bytes;
-                            a.summary = summary;
+                        if let Some(a) = self.sessions[si].agents.iter_mut().find(|a| {
+                            (!tool_use_id.is_empty() && a.tool_use_id == tool_use_id) || (!agent_id.is_empty() && a.id == agent_id)
+                        }) {
+                            // le rapport (hand-back) et la notification de fin arrivent tous deux :
+                            // garder le premier instant et le plus gros volume reçu
+                            if a.finished_ms.is_none() {
+                                a.finished_ms = Some(ts_ms);
+                            }
+                            a.bytes_in = a.bytes_in.max(bytes);
+                            if !summary.is_empty() {
+                                a.summary = summary;
+                            }
                             a.last_activity_ms = a.last_activity_ms.max(ts_ms);
                         }
                     }
@@ -625,6 +700,11 @@ impl App {
                     if let Some(ai) = agent_idx {
                         let a = &mut s.agents[ai];
                         a.last_activity_ms = a.last_activity_ms.max(ev.ts_ms);
+                        // agent repris (SendMessage) après son rapport : il retravaille
+                        if a.finished_ms.is_some_and(|f| ev.ts_ms > f + 10_000) {
+                            a.finished_ms = None;
+                            a.meta_ms = 0;
+                        }
                         match ev.kind {
                             Kind::Tool => a.tools += 1,
                             Kind::Prompt => {
@@ -660,4 +740,13 @@ impl App {
             }
         }
     }
+}
+
+/// Première ligne JSON d'un fichier (lue jusqu'à 1 Mo).
+fn first_line(path: &std::path::Path) -> Option<Value> {
+    use std::io::{BufRead, Read};
+    let f = std::fs::File::open(path).ok()?;
+    let mut line = Vec::new();
+    std::io::BufReader::new(f.take(1 << 20)).read_until(b'\n', &mut line).ok()?;
+    serde_json::from_slice(&line).ok()
 }

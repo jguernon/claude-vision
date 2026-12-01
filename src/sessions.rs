@@ -17,12 +17,42 @@ pub struct SessionInfo {
     pub cwd: String,
     pub project: String,
     pub name: String,
+    /// nom de remplacement de Claude Code (dossier + 2 caractères, `nameSource: "derived"`)
+    /// ou absent : sessions lancées dans un terminal (herdr, VSCodium…). Le vrai titre,
+    /// celui de l'onglet, est alors dans le transcript (lignes `ai-title`).
+    pub name_derived: bool,
     pub busy: bool,
     pub kind: String,
     pub version: String,
     pub started_at_ms: i64,
     pub updated_at_ms: i64,
     pub account: usize,
+    /// identifiant Remote Control (claude.ai/code/…), si la session est reliée
+    pub bridge: Option<String>,
+    /// terminal herdr qui fait tourner la session (`t23`…), lu dans son environnement
+    pub herdr: Option<String>,
+    /// instance herdr (`HC_SESSION` : « chrono »…) ; absent = instance par défaut
+    pub herdr_session: Option<String>,
+}
+
+/// `HC_TERMINAL_ID` du processus : la session tourne dans un terminal herdr.
+fn herdr_terminal(pid: u32) -> Option<String> {
+    herdr_env(pid, b"HC_TERMINAL_ID=")
+}
+
+/// `HC_SESSION` du processus : instance herdr (herdr-chrono → « chrono »). Sans elle,
+/// herdr-core parle à l'instance par défaut et ne trouve pas le terminal.
+fn herdr_session(pid: u32) -> Option<String> {
+    herdr_env(pid, b"HC_SESSION=")
+}
+
+fn herdr_env(pid: u32, key: &[u8]) -> Option<String> {
+    let env = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    env.split(|b| *b == 0)
+        .find_map(|kv| kv.strip_prefix(key))
+        .and_then(|v| std::str::from_utf8(v).ok())
+        .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '/' || c == '-' || c == '_'))
+        .map(str::to_string)
 }
 
 pub fn scan(accounts: &[Account]) -> Vec<SessionInfo> {
@@ -57,11 +87,9 @@ pub fn scan(accounts: &[Account]) -> Vec<SessionInfo> {
                 .and_then(|n| n.to_str())
                 .unwrap_or(&cwd)
                 .to_string();
-            let name = v["name"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| project.clone());
+            let raw_name = v["name"].as_str().filter(|s| !s.trim().is_empty());
+            let name_derived = raw_name.is_none() || v["nameSource"].as_str() == Some("derived");
+            let name = raw_name.map(|s| s.to_string()).unwrap_or_else(|| project.clone());
             out.push(SessionInfo {
                 pid: pid as u32,
                 id: id.to_string(),
@@ -69,6 +97,7 @@ pub fn scan(accounts: &[Account]) -> Vec<SessionInfo> {
                 cwd,
                 project,
                 name,
+                name_derived,
                 busy: v["status"].as_str() == Some("busy"),
                 kind: v["kind"].as_str().unwrap_or("").to_string(),
                 version: v["version"].as_str().unwrap_or("").to_string(),
@@ -78,6 +107,9 @@ pub fn scan(accounts: &[Account]) -> Vec<SessionInfo> {
                     .or(v["updatedAt"].as_i64())
                     .unwrap_or(0),
                 account: ai,
+                herdr: herdr_terminal(pid as u32),
+                herdr_session: herdr_session(pid as u32),
+                bridge: v["bridgeSessionId"].as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()),
             });
         }
     }

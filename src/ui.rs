@@ -124,6 +124,12 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, tick: u64) {
     for y in 0..h {
         cv.fill(0, y, w, " ", st(LGRAY), w);
     }
+    if w < 80 {
+        // téléphone : panneaux empilés
+        drop(cv);
+        crate::narrow::draw_main(buf, area, app, tick);
+        return;
+    }
     let Some(g) = geometry(app, w, h) else {
         let min_h = 1 + 1 + 4 + 1 + 4 + 1 + app.quota_rows() + 1;
         cv.put(1, 1, &if fr() { format!("Agrandis le terminal : minimum 80 × {min_h}") } else { format!("Enlarge the terminal: at least 80 × {min_h}") }, st(YELLOW), w);
@@ -216,7 +222,7 @@ pub(crate) fn hline(cv: &mut Cv, y: u16, l: char, r: char, titles: &[(u16, &str)
     }
 }
 
-fn sessions_panel(cv: &mut Cv, app: &App, y0: u16, rows: u16, x0: u16, width: u16, first: usize) {
+pub(crate) fn sessions_panel(cv: &mut Cv, app: &App, y0: u16, rows: u16, x0: u16, width: u16, first: usize) {
     let lim = x0 + width;
     if app.sessions.is_empty() {
         cv.put(x0 + 1, y0, t("aucune session Claude Code en cours", "no Claude Code session running"), st(DGRAY), lim);
@@ -330,7 +336,7 @@ pub(crate) fn agent_rank(a: &AgentState, now: i64) -> u8 {
     }
 }
 
-fn agents_panel(cv: &mut Cv, app: &App, y0: u16, rows: u16, x0: u16, width: u16, tick: u64) {
+pub(crate) fn agents_panel(cv: &mut Cv, app: &App, y0: u16, rows: u16, x0: u16, width: u16, tick: u64) {
     let lim = x0 + width;
     let now = now_ms();
     let type_w = 12usize.min(width as usize / 3);
@@ -359,8 +365,7 @@ fn agents_panel(cv: &mut Cv, app: &App, y0: u16, rows: u16, x0: u16, width: u16,
             seg(" ", LGRAY),
             seg(s.info.name.clone(), LGRAY),
         ]);
-        let mut ags: Vec<&AgentState> = s.agents.iter().collect();
-        ags.sort_by_key(|a| (agent_rank(a, now), std::cmp::Reverse(a.last_activity_ms)));
+        let ags = crate::map::ranked_agents(s, now);
         let active: Vec<&AgentState> = ags.iter().copied().filter(|a| agent_rank(a, now) < 3).collect();
         let old = ags.len() - active.len();
         let budget = per.saturating_sub(1);
@@ -478,7 +483,6 @@ fn flux_panel(cv: &mut Cv, app: &App, y0: u16, rows: u16, x0: u16, width: u16) {
 
 fn quotas_panel(cv: &mut Cv, app: &App, y0: u16, x0: u16, width: u16) {
     let lim = x0 + width;
-    let bar_w = (width as usize).saturating_sub(58).clamp(10, 40);
     let mut y = y0;
     for i in app.visible_accounts() {
         let acc = &app.accounts[i];
@@ -504,6 +508,9 @@ fn quotas_panel(cv: &mut Cv, app: &App, y0: u16, x0: u16, width: u16) {
                 rows_for_account.push(vec![seg(t("aucune fenêtre de quota renvoyée", "no quota window returned"), DGRAY)])
             }
             Some(q) => {
+                // pleine largeur : en-tête 26, libellé 10, « 100% » 5, « ↻ » 4, délai 8, et la note d'erreur
+                let note_w = q.error.as_ref().map(|e| crate::util::width(e) + 26).unwrap_or(0);
+                let bar_w = (width as usize).saturating_sub(26 + 10 + 5 + 4 + 8 + 1 + note_w).max(10);
                 for (k, w) in q.windows.iter().enumerate() {
                     let mut l: Vec<Seg> = vec![seg(fit(&crate::quota::window_label(&w.label), 9), LGRAY), seg(" ", LGRAY)];
                     l.extend(bar(w.pct, bar_w));
@@ -658,8 +665,7 @@ fn detail_overlay(cv: &mut Cv, app: &App) {
     }
     rows.push(vec![seg("", LGRAY)]);
     rows.push(row("Agents", vec![seg(format!("{}", s.agents.len()), WHITE)]));
-    let mut ags: Vec<&AgentState> = s.agents.iter().collect();
-    ags.sort_by_key(|a| std::cmp::Reverse(a.started_ms));
+    let ags = crate::map::ranked_agents(s, now);
     for a in ags.iter().take(8) {
         let (txt, c) = match a.status(now) {
             AgentStatus::Working => (t("en cours", "working").to_string(), LGREEN),

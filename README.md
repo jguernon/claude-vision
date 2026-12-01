@@ -68,6 +68,7 @@ cargo build --release          # binary in target/release/claude-vision
 | `claude-vision --window` | opens the window in the foreground (used by the launcher) |
 | `claude-vision --map` | also opens the animated map at startup |
 | `claude-vision --tui` | draws the dashboard inside the current terminal |
+| `claude-vision --serve [--port 8642] [--bind ADDRESS]` | serves the dashboard and the map to the web app (phone, tablet) |
 | `claude-vision --lang fr\|en` | picks the language |
 | `claude-vision --snapshot F.png [COLS ROWS]` | renders a PNG of the dashboard, no window |
 | `claude-vision --snapshot-map F.png [COLS ROWS] [--session ID]` | renders a PNG of a map |
@@ -135,12 +136,23 @@ The map is designed for a tall window (150 × 84 cells by default) and adapts to
   read or edited by the session and its agents.
 - **MAIN SESSION** in the middle, recent **TOOLS**, **LAST CALL** and **SWARM** (every agent,
   active ones first) on the right.
-- Delegated **agents** fill a grid with as many rows as the height allows. Delegation goes
+- Delegated **agents** fill a grid with as many rows as the height allows, active agents first. Delegation goes
   down on the left, results come back on the right, to **BACK TO SESSION**.
 - Every transcript event becomes a `●` packet travelling along its link: prompt in yellow,
   reply in white, tool call in cyan, result in magenta, agent launch in cyan, finished agent
   in green. `•` dots scroll along active links.
 - The **LOG** at the bottom lists the latest events of the session and its agents.
+
+## Web app (phone)
+
+`claude-vision --serve` serves the dashboard and the map to a small installable web app (PWA),
+made for a phone or a foldable (map on the left, dashboard on the right when unfolded). The
+server listens on `127.0.0.1` and on the machine's [Tailscale](https://tailscale.com) address
+(port 8642), never on the open local network. The address to open, printed at startup, holds
+a random access key kept in `~/.config/claude-vision/serve-key` (mode 0600). To start it with
+your session: `packaging/claude-vision-serve.service` (systemd user service).
+
+On a narrow screen the panels stack and the map becomes a single column.
 
 ## Top bar indicator (GNOME)
 

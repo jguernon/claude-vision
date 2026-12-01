@@ -91,6 +91,10 @@ pub struct Counts {
     pub assistant: u32,
     /// dernier prompt humain : (texte, horodatage)
     pub last_prompt: Option<(String, i64)>,
+    /// dernier titre automatique (`ai-title`, celui de l'onglet du terminal)
+    pub ai_title: Option<String>,
+    /// dernier titre donné par `/rename` (`custom-title`)
+    pub custom_title: Option<String>,
 }
 
 /// Compte rapidement (sans parser le JSON) les prompts et appels d'outils d'un transcript.
@@ -109,6 +113,10 @@ pub fn quick_counts(path: &Path) -> Counts {
     let f_tuse = Finder::new(b"\"type\":\"tool_use\"");
     let f_side = Finder::new(b"\"isSidechain\":true");
     let f_meta = Finder::new(b"\"isMeta\":true");
+    let f_ai = Finder::new(b"\"type\":\"ai-title\"");
+    let f_custom = Finder::new(b"\"type\":\"custom-title\"");
+    let mut last_ai: Vec<u8> = Vec::new();
+    let mut last_custom: Vec<u8> = Vec::new();
     const SKIP: [&[u8]; 8] = [
         b"<agent-message",
         b"Another Claude session sent",
@@ -125,6 +133,17 @@ pub fn quick_counts(path: &Path) -> Counts {
         match r.read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
             _ => {}
+        }
+        // lignes de titre : courtes, on garde la dernière de chaque sorte
+        if line.len() < 4096 {
+            if f_ai.find(&line).is_some() {
+                last_ai.clone_from(&line);
+                continue;
+            }
+            if f_custom.find(&line).is_some() {
+                last_custom.clone_from(&line);
+                continue;
+            }
         }
         if f_asst.find(&line).is_some() && f_role_asst.find(&line).is_some() {
             c.assistant += 1;
@@ -151,7 +170,18 @@ pub fn quick_counts(path: &Path) -> Counts {
             }
         }
     }
+    c.ai_title = title_of(&last_ai, "ai-title", "aiTitle");
+    c.custom_title = title_of(&last_custom, "custom-title", "customTitle");
     c
+}
+
+/// Titre d'une ligne `{"type":"ai-title","aiTitle":"…"}` (ou `custom-title`).
+fn title_of(line: &[u8], ty: &str, key: &str) -> Option<String> {
+    let v = serde_json::from_slice::<Value>(line).ok()?;
+    if v["type"].as_str() != Some(ty) {
+        return None;
+    }
+    v[key].as_str().map(str::trim).filter(|t| !t.is_empty()).map(str::to_string)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +245,8 @@ pub enum Item {
     /// taille du contexte (entrée + cache) du dernier appel au modèle
     Ctx(u64),
     Prompt(String),
+    /// titre de la conversation : automatique (`ai-title`) ou donné par `/rename`
+    Title { text: String, custom: bool },
     AgentLaunch {
         tool_use_id: String,
         bytes: u64,
@@ -222,19 +254,21 @@ pub enum Item {
     },
     AgentDone {
         tool_use_id: String,
+        /// identifiant de l'agent (`<task-id>`, `<agent-message from=…>`), si connu
+        agent_id: String,
         bytes: u64,
         summary: String,
         ts_ms: i64,
     },
 }
 
-fn parse_ts(s: &str) -> Option<i64> {
+pub(crate) fn parse_ts(s: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(s)
         .ok()
         .map(|d| d.timestamp_millis())
 }
 
-fn text_of(content: &Value) -> String {
+pub(crate) fn text_of(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(a) => a
@@ -245,6 +279,13 @@ fn text_of(content: &Value) -> String {
         Value::Null => String::new(),
         other => other.to_string(),
     }
+}
+
+/// `<agent-message from="ID">` → ID
+fn agent_from(text: &str) -> Option<String> {
+    let i = text.find("<agent-message from=\"")? + "<agent-message from=\"".len();
+    let j = text[i..].find('"')? + i;
+    Some(text[i..j].to_string()).filter(|x| !x.is_empty())
 }
 
 fn tag(text: &str, name: &str) -> Option<String> {
@@ -277,7 +318,7 @@ pub fn tidy_prompt(s: &str) -> String {
 }
 
 /// Retire les balises `<...>` d'un texte.
-fn strip_tags(s: &str) -> String {
+pub(crate) fn strip_tags(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut depth = 0usize;
     for c in s.chars() {
@@ -307,7 +348,7 @@ fn short_path(p: &str) -> String {
     parts.into_iter().rev().collect::<Vec<_>>().join("/")
 }
 
-fn tool_note(name: &str, input: &Value) -> String {
+pub(crate) fn tool_note(name: &str, input: &Value) -> String {
     let pick = |keys: &[&str]| {
         keys.iter()
             .find_map(|k| input[*k].as_str().map(|s| s.to_string()))
@@ -341,6 +382,13 @@ pub fn parse_line(line: &str, names: &mut HashMap<String, String>) -> Vec<Item> 
         .and_then(parse_ts)
         .unwrap_or_else(now_ms);
     match ty {
+        "ai-title" | "custom-title" => {
+            let custom = ty == "custom-title";
+            let key = if custom { "customTitle" } else { "aiTitle" };
+            if let Some(text) = v[key].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+                items.push(Item::Title { text: text.to_string(), custom });
+            }
+        }
         "assistant" => {
             let msg = &v["message"];
             if let Some(m) = msg["model"].as_str() {
@@ -461,6 +509,7 @@ pub fn parse_line(line: &str, names: &mut HashMap<String, String>) -> Vec<Item> 
                         }
                         items.push(Item::AgentDone {
                             tool_use_id: id.to_string(),
+                            agent_id: String::new(),
                             bytes,
                             summary: preview(&body, 80),
                             ts_ms,
@@ -502,6 +551,7 @@ pub fn parse_line(line: &str, names: &mut HashMap<String, String>) -> Vec<Item> 
                 let link = tag(&text, "tool-use-id");
                 items.push(Item::AgentDone {
                     tool_use_id: link.clone().unwrap_or_default(),
+                    agent_id: tag(&text, "task-id").unwrap_or_default(),
                     bytes: text.len() as u64,
                     summary: preview(&summary, 80),
                     ts_ms,
@@ -517,7 +567,19 @@ pub fn parse_line(line: &str, names: &mut HashMap<String, String>) -> Vec<Item> 
                     note: preview(&summary, 80),
                 }));
             } else if text.starts_with("Another Claude session") || text.contains("<agent-message") {
-                // message d'un agent ou d'une autre session vers celle-ci : un retour, pas un prompt
+                // message d'un agent ou d'une autre session vers celle-ci : un retour, pas un prompt.
+                // Le rapport final d'un agent en arrière-plan arrive ainsi (« Subagent hand-back »).
+                if text.contains("[Subagent hand-back]") {
+                    if let Some(from) = agent_from(&text) {
+                        items.push(Item::AgentDone {
+                            tool_use_id: String::new(),
+                            agent_id: from,
+                            bytes: text.len() as u64,
+                            summary: String::new(),
+                            ts_ms,
+                        });
+                    }
+                }
                 items.push(Item::Event(RawEvent {
                     ts_ms,
                     dir: Dir::In,

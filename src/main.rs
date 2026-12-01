@@ -3,7 +3,10 @@ mod accounts;
 mod ega;
 mod i18n;
 mod engine;
+mod gen;
 mod map;
+mod narrow;
+mod serve;
 mod profile;
 mod quota;
 mod raster;
@@ -34,6 +37,8 @@ claude-vision : sessions Claude Code, agents, flux et quotas en temps réel (pal
   claude-vision --window       ouvre la fenêtre au premier plan (utilisé par le lanceur)
   claude-vision --map          ouvre aussi la carte animée dès le lancement
   claude-vision --tui          affiche l'écran dans le terminal courant
+  claude-vision --serve        sert les écrans à l'app web (téléphone) par Tailscale
+                               (--port 8642, --bind ADRESSE)
   claude-vision --lang fr|en   choisit la langue (touche l pour basculer)
   claude-vision --account SEL  n'affiche que ce compte (libellé ou dossier, ex. work)
   claude-vision --instance N --accent red
@@ -54,6 +59,8 @@ claude-vision: live Claude Code sessions, agents, data flow and quotas (EGA pale
   claude-vision --window       opens the window in the foreground (used by the launcher)
   claude-vision --map          also opens the animated map at startup
   claude-vision --tui          draws the screen in the current terminal
+  claude-vision --serve        serves the screens to the web app (phone) over Tailscale
+                               (--port 8642, --bind ADDRESS)
   claude-vision --lang fr|en   picks the language (press l to switch)
   claude-vision --account SEL  shows only this account (label or folder, e.g. work)
   claude-vision --instance N --accent red
@@ -76,6 +83,9 @@ fn main() -> Result<()> {
     let lang_arg = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
     i18n::init(lang_arg.as_deref());
     profile::init(&args);
+    if has("--serve") {
+        return serve::run(&args);
+    }
     if has("-h") || has("--help") {
         print!("{}", i18n::t(HELP_FR, HELP_EN));
         return Ok(());

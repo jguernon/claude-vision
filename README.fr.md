@@ -70,6 +70,7 @@ cargo build --release          # binaire dans target/release/claude-vision
 | `claude-vision --window` | ouvre la fenêtre au premier plan (utilisé par le lanceur) |
 | `claude-vision --map` | ouvre aussi la carte animée dès le lancement |
 | `claude-vision --tui` | affiche le tableau de bord dans le terminal courant |
+| `claude-vision --serve [--port 8642] [--bind ADRESSE]` | sert le tableau de bord et la carte à l'app web (téléphone, tablette) |
 | `claude-vision --lang fr\|en` | choisit la langue |
 | `claude-vision --snapshot F.png [COLS LIGNES]` | rend une image PNG du tableau de bord, sans fenêtre |
 | `claude-vision --snapshot-map F.png [COLS LIGNES] [--session ID]` | rend une image PNG d'une carte |
@@ -140,12 +141,24 @@ La carte est pensée pour une fenêtre haute (150 × 84 cellules par défaut) et
 - **SESSION PRINCIPALE** au centre, **OUTILS** récents, **DERNIER APPEL** et **ESSAIM** (tous
   les agents, actifs en tête) à droite.
 - Les **agents** délégués remplissent une grille sur autant de rangées que la hauteur le
-  permet. La délégation descend par la gauche, les retours remontent par la droite jusqu'à
+  permet, les agents actifs dans les premières cases. La délégation descend par la gauche, les retours remontent par la droite jusqu'à
   **RETOUR À LA SESSION**.
 - Chaque événement du transcript devient un paquet `●` qui voyage sur sa liaison : prompt en
   jaune, réponse en blanc, appel d'outil en cyan, résultat en magenta, lancement d'agent en
   cyan, agent terminé en vert. Les points `•` défilent sur les liaisons actives.
 - Le **JOURNAL** en bas reprend les derniers événements de la session et de ses agents.
+
+## App web (téléphone)
+
+`claude-vision --serve` sert le tableau de bord et la carte à une petite app web installable
+(PWA), pensée pour un téléphone ou une tablette pliable (la carte à gauche, le tableau de bord
+à droite une fois déplié). Le serveur écoute sur `127.0.0.1` et sur l'adresse
+[Tailscale](https://tailscale.com) de la machine (port 8642), jamais sur le réseau local
+ouvert. L'adresse à ouvrir, affichée au démarrage, contient une clé d'accès aléatoire gardée
+dans `~/.config/claude-vision/serve-key` (mode 0600). Pour le lancer avec la session :
+`packaging/claude-vision-serve.service` (service systemd utilisateur).
+
+Sur un écran étroit, les panneaux s'empilent et la carte passe en colonne.
 
 ## Indicateur dans la barre du haut (GNOME)
 

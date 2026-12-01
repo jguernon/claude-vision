@@ -44,8 +44,6 @@ impl Engine {
         if accounts.is_empty() {
             return None;
         }
-        let refresh = Arc::new(AtomicBool::new(false));
-        let (qtx, qrx) = mpsc::channel();
         // --account : un seul compte affiché (et interrogé)
         let locked = crate::profile::get().account.as_deref().and_then(|sel| {
             let sel = sel.to_lowercase();
@@ -58,6 +56,21 @@ impl Engine {
             }
             found
         });
+        Self::build(tray, accounts, locked)
+    }
+
+    /// Moteur réservé au compte `idx` (mode serveur : un moteur par compte).
+    pub fn start_locked(idx: usize) -> Option<Engine> {
+        let accounts = accounts::discover();
+        if idx >= accounts.len() {
+            return None;
+        }
+        Self::build(false, accounts, Some(idx))
+    }
+
+    fn build(tray: bool, accounts: Vec<accounts::Account>, locked: Option<usize>) -> Option<Engine> {
+        let refresh = Arc::new(AtomicBool::new(false));
+        let (qtx, qrx) = mpsc::channel();
         let targets = accounts
             .iter()
             .enumerate()

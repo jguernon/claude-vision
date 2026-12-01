@@ -129,28 +129,20 @@ impl MapState {
         self.agent_flash.retain(|_, t| now - *t < FLASH_MS);
     }
 
-    /// Garde chaque agent dans sa case tant qu'il reste pertinent : les cases ne sautent pas.
+    /// Agents actifs dans les premières cases, puis ceux en attente, puis les terminés.
+    /// Dans un même groupe l'ordre suit le lancement (le plus récent d'abord), pour que
+    /// les cases ne sautent pas à chaque événement.
     fn assign_slots(&mut self, s: &SessionState, n: usize, now: i64) {
-        self.slots.resize(n, None);
-        let mut ranked: Vec<&AgentState> = s.agents.iter().collect();
-        ranked.sort_by_key(|a| (agent_rank(a, now), Reverse(a.last_activity_ms)));
-        let desired: Vec<&str> = ranked.iter().take(n).map(|a| a.id.as_str()).collect();
-        for slot in self.slots.iter_mut() {
-            if let Some(id) = slot {
-                if !desired.contains(&id.as_str()) {
-                    *slot = None;
-                }
-            }
-        }
-        for id in desired {
-            if self.slots.iter().any(|x| x.as_deref() == Some(id)) {
-                continue;
-            }
-            if let Some(empty) = self.slots.iter_mut().find(|x| x.is_none()) {
-                *empty = Some(id.to_string());
-            }
-        }
+        let ranked = ranked_agents(s, now);
+        self.slots = (0..n).map(|i| ranked.get(i).map(|a| a.id.clone())).collect();
     }
+}
+
+/// Agents triés : en cours, en attente, terminés récemment, puis les autres.
+pub(crate) fn ranked_agents(s: &SessionState, now: i64) -> Vec<&AgentState> {
+    let mut v: Vec<&AgentState> = s.agents.iter().collect();
+    v.sort_by_key(|a| (agent_rank(a, now), Reverse(a.started_ms), a.id.clone()));
+    v
 }
 
 // ── géométrie ────────────────────────────────────────────────────────────
@@ -167,6 +159,8 @@ struct Row {
 
 struct Layout {
     w: u16,
+    /// mise en page étroite (téléphone) : tout en colonne, liaison humain ⇄ session verticale
+    narrow: bool,
     journal_y: u16,
     footer_y: u16,
     human: Rect,
@@ -191,26 +185,8 @@ struct Layout {
 pub const MIN_W: u16 = 100;
 pub const MIN_H: u16 = 35;
 
-fn layout(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
-    if w < MIN_W || h < MIN_H {
-        return None;
-    }
-    let tall = h >= 60;
-    let footer_y = h - 1;
-    let journal_rows = ((h as i32 - 38) / 3).clamp(5, 14) as u16;
-    let journal_y = footer_y - journal_rows - 1;
-    let y0: u16 = 4;
-    let side_w: u16 = if w >= 140 { 30 } else if w >= 120 { 27 } else if w >= 110 { 26 } else { 24 };
-    let left_x: u16 = 2;
-    let right_x = w - 2 - side_w;
-    let cx0 = left_x + side_w + 5;
-    let cx1 = right_x - 5;
-    let center_w = cx1 - cx0;
-    let cc = cx0 + center_w / 2;
-    let sess_w = center_w.min(40);
-    let sess = Rect::new(cc - sess_w / 2, y0, sess_w, 6);
-
-    // grille d'agents
+/// Grille d'agents centrée en `cc` : (colonnes, cases, rangées, tronc gauche, tronc droit, retour).
+fn agent_grid(cc: u16, center_w: u16, bus0: u16, journal_y: u16, n_agents: usize, tall: bool) -> (usize, Vec<Rect>, Vec<Row>, u16, u16, Rect) {
     let gap: u16 = 2;
     let grid_w = center_w - 6;
     let cols = ((grid_w + gap) / (18 + gap)).clamp(1, 4);
@@ -218,11 +194,9 @@ fn layout(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
     let total = box_w * cols + gap * (cols - 1);
     let gx0 = cc - total / 2;
     let mut box_h: u16 = if tall { 9 } else { 7 };
-    let bus0 = sess.y + sess.height + 2;
     let max_rows = (journal_y.saturating_sub(bus0 + 5) / (box_h + 5)).max(1);
     let needed = n_agents.max(1).div_ceil(cols as usize) as u16;
     let nrows = needed.clamp(1, max_rows);
-    // l'espace qui reste sous le retour agrandit les cases (jusqu'à 4 lignes de plus)
     let used = bus0 + nrows * (box_h + 5) + 5;
     box_h += (journal_y.saturating_sub(used) / nrows).min(4);
     let mut rows = Vec::new();
@@ -240,6 +214,72 @@ fn layout(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
     let last_rbus = rows.last().map(|r| r.rbus_y).unwrap_or(bus0);
     let merge_w = center_w.min(46);
     let merge = Rect::new(cc - merge_w / 2, last_rbus + 2, merge_w, 4);
+    (cols as usize, agents, rows, gx0 - 2, gx0 + total + 1, merge)
+}
+
+/// Version étroite (téléphone) : humain, session, agents, retour et journal empilés.
+fn layout_narrow(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
+    if w < crate::narrow::MIN_W || h < 30 {
+        return None;
+    }
+    let footer_y = h - 1;
+    let journal_rows = ((h as i32 - 40) / 3).clamp(3, 8) as u16;
+    let journal_y = footer_y - journal_rows - 1;
+    let y0: u16 = 2;
+    let cc = w / 2;
+    let human = Rect::new(2, y0, w - 4, 6);
+    let sess_w = (w - 4).min(40);
+    let sess = Rect::new(cc - sess_w / 2, human.y + human.height + 3, sess_w, 6);
+    let bus0 = sess.y + sess.height + 2;
+    let (cols, agents, rows, ltrunk, rtrunk, merge) = agent_grid(cc, w - 4, bus0, journal_y, n_agents, false);
+    let nothing = Rect::new(w - 2, y0, 0, 0);
+    Some(Layout {
+        w,
+        narrow: true,
+        journal_y,
+        footer_y,
+        human,
+        models: nothing,
+        files: None,
+        tools: nothing,
+        last: nothing,
+        swarm: None,
+        sess,
+        cols,
+        rows,
+        agents,
+        ltrunk,
+        rtrunk,
+        merge,
+        merge_row: merge.y + 1,
+        r_out: 0,
+        r_in: 0,
+        cc,
+    })
+}
+
+fn layout(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
+    if w < MIN_W || h < MIN_H {
+        return layout_narrow(w, h, n_agents);
+    }
+    let tall = h >= 60;
+    let footer_y = h - 1;
+    let journal_rows = ((h as i32 - 38) / 3).clamp(5, 14) as u16;
+    let journal_y = footer_y - journal_rows - 1;
+    let y0: u16 = 4;
+    let side_w: u16 = if w >= 140 { 30 } else if w >= 120 { 27 } else if w >= 110 { 26 } else { 24 };
+    let left_x: u16 = 2;
+    let right_x = w - 2 - side_w;
+    let cx0 = left_x + side_w + 5;
+    let cx1 = right_x - 5;
+    let center_w = cx1 - cx0;
+    let cc = cx0 + center_w / 2;
+    let sess_w = center_w.min(40);
+    let sess = Rect::new(cc - sess_w / 2, y0, sess_w, 6);
+
+    // grille d'agents
+    let bus0 = sess.y + sess.height + 2;
+    let (cols, agents, rows, ltrunk, rtrunk, merge) = agent_grid(cc, center_w, bus0, journal_y, n_agents, tall);
 
     // colonnes latérales
     let human = Rect::new(left_x, y0, side_w, if tall { 14 } else { 9 });
@@ -255,6 +295,7 @@ fn layout(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
 
     Some(Layout {
         w,
+        narrow: false,
         journal_y,
         footer_y,
         human,
@@ -264,11 +305,11 @@ fn layout(w: u16, h: u16, n_agents: usize) -> Option<Layout> {
         last,
         swarm,
         sess,
-        cols: cols as usize,
+        cols,
         rows,
         agents,
-        ltrunk: gx0 - 2,
-        rtrunk: gx0 + total + 1,
+        ltrunk,
+        rtrunk,
         merge,
         merge_row: merge.y + 1,
         r_out: sess.y + 2,
@@ -291,6 +332,21 @@ fn horiz(v: &mut Vec<(u16, u16)>, from: u16, to: u16, y: u16) {
 
 fn path(l: &Layout, id: PathId) -> Vec<(u16, u16)> {
     let mut v = Vec::new();
+    if l.narrow {
+        let (top, bot) = (l.human.y + l.human.height, l.sess.y);
+        match id {
+            PathId::HumanOut => {
+                v.extend((top..bot).map(|y| (l.cc - 3, y)));
+                return v;
+            }
+            PathId::HumanIn => {
+                v.extend((top..bot).rev().map(|y| (l.cc + 3, y)));
+                return v;
+            }
+            PathId::ToolsOut | PathId::ToolsIn => return v,
+            _ => {}
+        }
+    }
     match id {
         PathId::HumanOut => horiz(&mut v, l.human.x + l.human.width, l.sess.x - 1, l.r_out),
         PathId::HumanIn => horiz(&mut v, l.sess.x - 1, l.human.x + l.human.width, l.r_in),
@@ -457,9 +513,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, ms: &mut MapState, now: i64
     frame(&mut cv, &l);
     connectors(&mut cv, &l, s, ms, now, tick);
     human_box(&mut cv, &l, s, now);
-    models_box(&mut cv, &l, s);
-    tools_box(&mut cv, &l, s);
-    last_box(&mut cv, &l, s);
+    if !l.narrow {
+        models_box(&mut cv, &l, s);
+        tools_box(&mut cv, &l, s);
+        last_box(&mut cv, &l, s);
+    }
     if let Some(r) = l.files {
         files_box(&mut cv, r, s);
     }
@@ -524,7 +582,9 @@ fn frame(cv: &mut Cv, l: &Layout) {
         seg("●", YELLOW), seg(" prompt   ", LGRAY),
         seg("●", LGREEN), t_seg(" agent fini", " agent done"),
     ];
-    cv.segs(2, 2, &legend, w - 1);
+    if !l.narrow {
+        cv.segs(2, 2, &legend, w - 1);
+    }
     hline(cv, l.journal_y, '╠', '╣', &[(1, t("JOURNAL", "LOG"))], None);
     for y in l.journal_y + 1..l.footer_y {
         cv.put(0, y, "║", st(LGRAY), w);
@@ -544,7 +604,9 @@ fn frame(cv: &mut Cv, l: &Layout) {
         seg(" · ", DGRAY),
         seg("Ctrl +/-", YELLOW), seg(" zoom ", LGRAY),
     ];
-    cv.segs(1, y, &keys, w - 1);
+    if !l.narrow {
+        cv.segs(1, y, &keys, w - 1);
+    }
 }
 
 fn connectors(cv: &mut Cv, l: &Layout, s: &SessionState, ms: &MapState, now: i64, tick: u64) {
@@ -553,11 +615,13 @@ fn connectors(cv: &mut Cv, l: &Layout, s: &SessionState, ms: &MapState, now: i64
     let head_st = st(LGRAY);
     // humain ⇄ session, session ⇄ outils
     for (out, inn) in [(PathId::HumanOut, PathId::HumanIn), (PathId::ToolsOut, PathId::ToolsIn)] {
-        for (pid, head) in [(out, "▶"), (inn, "◀")] {
+        let heads = if l.narrow { [(out, "▼"), (inn, "▲")] } else { [(out, "▶"), (inn, "◀")] };
+        let body = if l.narrow { "│" } else { "─" };
+        for (pid, head) in heads {
             let p = path(l, pid);
             for (i, (x, y)) in p.iter().enumerate() {
                 let last = i + 1 == p.len();
-                cv.put(*x, *y, if last { head } else { "─" }, if last { head_st } else { line_st }, w);
+                cv.put(*x, *y, if last { head } else { body }, if last { head_st } else { line_st }, w);
             }
         }
     }
@@ -820,8 +884,7 @@ fn swarm_box(cv: &mut Cv, r: Rect, s: &SessionState, now: i64) {
         line(cv, r, 0, &[seg(t("aucun agent lancé", "no agents launched"), DGRAY)]);
         return;
     }
-    let mut ags: Vec<&AgentState> = s.agents.iter().collect();
-    ags.sort_by_key(|a| (agent_rank(a, now), Reverse(a.last_activity_ms)));
+    let ags = ranked_agents(s, now);
     let iw = inner_w(r);
     let rows = r.height as usize - 2;
     let shown = if ags.len() > rows { rows - 1 } else { ags.len() };
@@ -975,6 +1038,12 @@ fn journal(cv: &mut Cv, l: &Layout, app: &App, s: &SessionState) {
     entries.reverse();
     if entries.is_empty() {
         cv.put(2, l.journal_y + 1, t("en attente d'événements…", "waiting for events…"), st(DGRAY), lim);
+        return;
+    }
+    if l.narrow {
+        for (i, e) in entries.iter().enumerate() {
+            cv.segs(1, l.journal_y + 1 + i as u16, &crate::narrow::event_line(e, true), lim);
+        }
         return;
     }
     for (i, e) in entries.iter().enumerate() {

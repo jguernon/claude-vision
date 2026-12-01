@@ -1,0 +1,905 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png?v=2">
+<link rel="apple-touch-icon" href="icon-192.png?v=2">
+<title>Claude Vision</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #aaa; overflow: hidden;
+    font-family: 'DejaVu Sans Mono', 'Droid Sans Mono', 'Noto Sans Mono', ui-monospace, monospace;
+    -webkit-tap-highlight-color: transparent; user-select: none; }
+  #app { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+  #strip { flex: 1; display: flex; position: relative; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory;
+    scrollbar-width: none; overscroll-behavior: contain; }
+  #strip::-webkit-scrollbar { display: none; }
+  .pane { flex: 0 0 100%; height: 100%; scroll-snap-align: start; position: relative; overflow: hidden; }
+  /* Fold déplié, tablette : deux écrans côte à côte (la carte à gauche) */
+  @media (min-width: 700px) { .pane { flex-basis: 50%; } #conv, #gen { flex-basis: 100%; } }
+  /* déplié : la conversation (terminal) prend tout l'écran ; un swipe montre les sessions
+     à côté, un autre la fait disparaître (Vision + Sessions) */
+  canvas { display: block; width: 100%; height: 100%; touch-action: pan-x; }
+  /* barre de titre : même hauteur et même police que la 1re ligne de Vision et de la carte */
+  .hbar { flex: 0 0 auto; height: var(--ch, 13px); line-height: var(--ch, 13px); font-size: var(--fs, 11px);
+    letter-spacing: var(--ls, 0px); background: #0000aa; color: #fff; white-space: pre; overflow: hidden; }
+  /* ▌ et ▐ tracés comme dans le canevas : une demi-cellule pleine, sur toute la hauteur */
+  .hbar .lb, .hbar .rb { display: inline-block; width: var(--cw, 7px); height: var(--ch, 13px); vertical-align: top; }
+  .hbar .lb { background: linear-gradient(to right, #fff 50%, transparent 50%); }
+  .hbar .rb { background: linear-gradient(to right, transparent 50%, #fff 50%); }
+  .hbar .y { color: #ffff55; } .hbar .c { color: #55ffff; } .hbar .g { color: #55ff55; } .hbar .d { color: #aaa; }
+  #listpane { display: flex; flex-direction: column; }
+  #list { flex: 1; overflow-y: auto; padding: 10px 12px 16px; box-sizing: border-box; touch-action: pan-x pan-y; }
+  .item { border: 1px solid #555; border-left: 6px solid #555; padding: 9px 10px; margin-bottom: 8px; }
+  .item.sel { border-color: #55ffff; }
+  .item.sel .meta { color: #fff; } .item.sel .proj { color: #55ffff; }
+  .item .top { display: flex; gap: 8px; align-items: baseline; }
+  .item .name { color: #fff; font-size: 15px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .item .meta { color: #aaa; font-size: 12px; margin-top: 4px; }
+  .item .proj { color: #00aaaa; }
+  .item a { color: #55ffff; text-decoration: none; border: 1px solid #55ffff; padding: 3px 8px; font-size: 12px; white-space: nowrap; }
+  .busy { color: #55ff55; } .idle { color: #555; }
+  .opts { margin-top: 18px; border-top: 1px solid #333; padding-top: 12px; font-size: 13px; display: flex; align-items: center; gap: 10px; }
+  .opts button { background: #000; color: #ffff55; border: 1px solid #555; font: inherit; width: 36px; height: 32px; }
+  #bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    border-top: 1px solid #333; background: #000; }
+  .acc { background: #000; font: 14px inherit; font-family: inherit; padding: 8px 12px; border: 1px solid; }
+  #dots { flex: 1; text-align: center; color: #555; letter-spacing: 6px; font-size: 13px; }
+  #claude { background: #000; color: #55ffff; border: 1px solid #55ffff; font-family: inherit; font-size: 14px; padding: 8px 12px; }
+  #claude.off { color: #555; border-color: #555; }
+  #fs { background: #000; color: #aaa; border: 1px solid #555; font-family: inherit; font-size: 15px; padding: 7px 10px; }
+  #conv { display: flex; flex-direction: column; }
+  #cv-msgs { flex: 1; overflow-y: auto; padding: 8px 10px; touch-action: pan-x pan-y; border-left: 3px double #aaa; border-right: 3px double #aaa;
+    border-bottom: 3px double #aaa; user-select: text; }
+  .m { margin: 0 0 10px; white-space: pre-wrap; word-wrap: break-word; font-size: 13px; line-height: 1.4; }
+  .m .w { font-size: 11px; color: #555; display: block; margin-bottom: 2px; }
+  .m.user { color: #ffff55; border-left: 3px solid #ff55ff; padding-left: 8px; }
+  .m.claude { color: #fff; }
+  .m.tool { color: #00aaaa; font-size: 12px; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .m.agent { color: #55ffff; font-size: 12px; margin-bottom: 6px; }
+  #cv-compose { padding: 5px 0 4px; touch-action: pan-x pan-y; }
+  /* écran réel d'un terminal herdr */
+  .term { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: var(--tf, 12px); line-height: 1.3; color: #ddd; }
+  .term .b { font-weight: bold; }
+  /* taille du texte du terminal : − + semi-transparents, en haut à droite */
+  #cv-zoom { position: absolute; top: calc(var(--ch, 13px) + 6px); right: 14px; display: none; gap: 6px; z-index: 3; opacity: .55; }
+  #cv-zoom button { background: #000; color: #ffff55; border: 1px solid #aaa; font-family: inherit; font-size: 18px; width: 40px; height: 36px; }
+  .term .sep { display: block; border-top: 1px solid #555; margin: 4px 0; height: 0; }
+  #cv-keys { display: none; gap: 5px; padding: 0 0 5px; flex-wrap: wrap; grid-area: keys; }
+  /* plié : boîte pleine largeur, ↗ dessous à droite ; déplié (plein écran) : gros ↗ à droite de la boîte */
+  #cv-compose { display: grid; grid-template-columns: 1fr auto; grid-template-areas: "keys keys" "box box" "hint send"; column-gap: 8px; }
+  #cv-box { grid-area: box; } #cv-hint { grid-area: hint; align-self: center; padding-left: 8px; margin-top: 5px; }
+  #cv-send { grid-area: send; margin: 5px 8px 0 0; }
+  #cv-keys button { background: #000; color: #ffff55; border: 1px solid #555; font-family: inherit; font-size: 14px; min-width: 38px; height: 34px; }
+  /* zone d'écriture : un vrai champ transparent posé sur un miroir qui dessine le texte et le curseur */
+  #cv-box { position: relative; width: 100%; box-sizing: border-box; border: 2px solid #55ffff; background: #000; }
+  #cv-text, #cv-mirror { display: block; width: 100%; box-sizing: border-box; margin: 0; border: 0; padding: 8px 10px;
+    font-family: inherit; font-size: 15px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; overflow-wrap: break-word; }
+  #cv-mirror { position: absolute; inset: 0; color: #ffff55; overflow: hidden; pointer-events: none; }
+  #cv-mirror .ph { color: #555; }
+  #cv-text { position: relative; resize: none; background: transparent; color: transparent; caret-color: transparent;
+    min-height: 64px; max-height: 160px; overflow-y: auto; outline: none; -webkit-text-fill-color: transparent; }
+  #cv-text::selection { background: #00aaaa; }
+  .cur { background: #ffff55; color: #000; animation: blink 1s step-end infinite; }
+  @keyframes blink { 50% { background: transparent; color: #ffff55; } }
+  #cv-hint { flex: 1; color: #555; font-size: 11px; }
+  #cv-send { background: #000; color: #55ffff; border: 2px solid #55ffff; font-family: inherit; font-size: 14px; padding: 6px 14px; }
+  /* envoi en cours : zone et bouton grisés, « Sending… » par-dessus */
+  #cv-compose.sending #cv-box, #cv-compose.sending #cv-send { border-color: #555; color: #555; }
+  #cv-compose.sending #cv-mirror { color: #555; }
+  #cv-compose.sending #cv-mirror .cur { animation: none; background: transparent; color: #555; }
+  #cv-compose.sending #cv-box::after { content: attr(data-sending); position: absolute; inset: 0; display: flex;
+    align-items: center; justify-content: center; background: rgba(0,0,0,.6); color: #ffff55; font-size: 18px; letter-spacing: 2px; }
+  @media (min-width: 700px) {
+    #cv-compose { grid-template-areas: "keys keys" "box send" "hint hint"; }
+    #cv-send { margin: 0; width: 96px; font-size: 30px; padding: 0; }
+    #cv-hint { padding-left: 0; }
+  }
+  /* fichiers générés par la session : la liste en haut, l'aperçu en bas (déplié : côte à côte) */
+  #gen { display: flex; flex-direction: column; }
+  #gn-body { flex: 1; min-height: 0; display: flex; flex-direction: column; border-left: 3px double #aaa; border-right: 3px double #aaa;
+    border-bottom: 3px double #aaa; }
+  #gn-list { flex: 1; min-height: 0; overflow-y: auto; touch-action: pan-x pan-y; }
+  .gf { display: flex; gap: 8px; align-items: baseline; padding: 9px 10px; border-bottom: 1px solid #222; font-size: 13px; white-space: nowrap; }
+  .gf .ic { flex: none; color: #aaa; } .gf .ic.new { color: #ff55ff; }
+  .gf .n { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: #fff; }
+  .gf .d { flex: 0 1 auto; max-width: 34%; overflow: hidden; text-overflow: ellipsis; color: #555; font-size: 11px; }
+  .gf .t { flex: none; color: #555; font-size: 11px; }
+  .gf.sel .d, .gf.sel .t { color: #aaa; }
+  .gn-empty { padding: 10px; color: #555; font-size: 13px; }
+  #gn-prev { flex: 0 0 46%; min-height: 0; display: flex; flex-direction: column; border-top: 3px double #aaa; }
+  #gn-ptitle { flex: none; display: flex; gap: 8px; align-items: center; padding: 4px 8px; background: #aaa; color: #000; font-size: 12px; min-height: 30px; }
+  #gn-ptitle .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #gn-ptitle a, #gn-ptitle button { flex: none; background: #000; color: #ffff55; border: 1px solid #000; font-family: inherit; font-size: 14px;
+    padding: 3px 9px; text-decoration: none; }
+  #gn-pbox { flex: 1; min-height: 0; display: flex; overflow: auto; touch-action: pan-x pan-y; }
+  #gn-pbox img { margin: auto; max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+  #gn-pbox pre { margin: 0; padding: 6px 8px; font: inherit; font-size: 11px; line-height: 1.35; color: #ddd; white-space: pre-wrap;
+    overflow-wrap: anywhere; user-select: text; align-self: flex-start; }
+  #gn-pbox .gn-empty { margin: auto; text-align: center; }
+  /* bas de l'aperçu : « Renvoyer avec commentaire » à droite, qui déplie une zone d'écriture */
+  #gn-foot { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 6px; border-top: 1px solid #333; }
+  #gn-foot button { background: #000; color: #55ffff; border: 2px solid #55ffff; font-family: inherit; font-size: 13px; padding: 7px 10px; }
+  #gn-foot button.off, #gn-foot button:disabled { color: #555; border-color: #555; }
+  #gn-foot button.x { color: #aaa; border-color: #555; }
+  #gn-note { flex: 1 1 100%; box-sizing: border-box; min-height: 64px; max-height: 140px; resize: none; background: #000; color: #ffff55;
+    caret-color: #ffff55; border: 2px solid #55ffff; outline: none; font-family: inherit; font-size: 15px; line-height: 1.4; padding: 8px 10px;
+    user-select: text; }
+  #gn-note::placeholder { color: #555; }
+  @media (min-width: 700px) {
+    #gn-body { flex-direction: row; }
+    #gn-list { flex: 0 0 38%; }
+    #gn-prev { flex: 1; border-top: 0; border-left: 3px double #aaa; }
+  }
+  /* image en grand : tout l'écran, pincer pour zoomer, toucher pour basculer */
+  #big { position: fixed; inset: 0; z-index: 9; background: #000; display: none; flex-direction: column; }
+  #big-bar { flex: none; display: flex; gap: 8px; align-items: center; padding: calc(4px + env(safe-area-inset-top)) 8px 4px; background: #0000aa;
+    color: #fff; font-size: 12px; }
+  #big-bar .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #big-bar a, #big-bar button { flex: none; background: #000; color: #ffff55; border: 1px solid #aaa; font-family: inherit; font-size: 16px;
+    padding: 5px 12px; text-decoration: none; }
+  #big-box { flex: 1; min-height: 0; display: flex; overflow: auto; touch-action: pan-x pan-y; overscroll-behavior: contain; }
+  #big-img { margin: auto; flex: none; display: block; }
+  #big-wait { margin: auto; color: #ffff55; font-size: 14px; }
+  #msg { position: fixed; left: 12px; right: 12px; bottom: 70px; display: none; padding: 10px 12px; border: 3px double #ffff55;
+    background: #000; color: #ffff55; font-size: 14px; text-align: center; z-index: 5; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="strip">
+    <div class="pane"><canvas id="cv-map"></canvas></div>
+    <div class="pane"><canvas id="cv-main"></canvas></div>
+    <div class="pane" id="listpane"><div class="hbar" id="ls-head"></div><div id="list"></div></div>
+    <div class="pane" id="conv">
+      <div class="hbar" id="cv-head"></div>
+      <div id="cv-msgs"></div>
+      <div id="cv-zoom"><button id="tz-m">−</button><button id="tz-p">+</button></div>
+      <div id="cv-compose">
+        <div id="cv-keys"></div>
+        <div id="cv-box"><div id="cv-mirror" aria-hidden="true"></div><textarea id="cv-text" rows="3" spellcheck="false"></textarea></div>
+        <span id="cv-hint"></span><button id="cv-send">↗</button>
+      </div>
+    </div>
+    <div class="pane" id="gen">
+      <div class="hbar" id="gn-head"></div>
+      <div id="gn-body">
+        <div id="gn-list"></div>
+        <div id="gn-prev"><div id="gn-ptitle"></div><div id="gn-pbox"></div><div id="gn-foot"></div></div>
+      </div>
+    </div>
+  </div>
+  <div id="bar">
+    <span id="accs"></span>
+    <span id="dots"></span>
+    <button id="claude">Claude ↗</button>
+    <button id="fs" aria-label="Plein écran">⛶</button>
+  </div>
+</div>
+<div id="big">
+  <div id="big-bar"><span class="n" id="big-name"></span><a id="big-dl" download>⇩</a><button id="big-close">✕</button></div>
+  <div id="big-box"><span id="big-wait"></span><img id="big-img" alt=""></div>
+</div>
+<div id="msg"></div>
+<script>
+'use strict';
+// ── chaînes ──────────────────────────────────────────────────────────────
+const TXT = {
+  fr: { sessions: 'SESSIONS', none: 'aucune session Claude Code en cours', idle: 'inactive', busy: 'active',
+        back: 'Retour', you: 'toi', claude: 'Claude', pick: 'Touche une session pour lire sa conversation.',
+        write: 'Écrire à Claude…', hint: 'Envoyer copie ton texte et ouvre cette session dans l’app Claude : colle-le et envoie.',
+        hintHerdr: 'Session herdr : ↗ envoie ton texte directement à Claude.', sent: 'Envoyé à Claude.', sending: 'Envoi…', sendFail: 'Envoi impossible : ',
+        copied: 'Texte copié : colle-le dans Claude et envoie.', copyFail: 'Copie impossible : sélectionne ton texte et copie-le.',
+        agent: 'agent', agents: 'agents', text: 'Taille du texte', noRemote: 'Cette session n’est pas reliée à Remote Control : ouvre-la dans Claude Desktop pour l’activer.',
+        gen: 'FICHIERS GÉNÉRÉS', noFiles: 'Aucun fichier généré par cette session.', loading: 'Chargement…', noPreview: 'Pas d’aperçu pour ce fichier.',
+        open: 'Ouvrir ↗', loadFail: 'Fichier introuvable sur le PC.', now: 'à l’instant', day: 'j', pickFile: 'Touche un fichier pour le voir.',
+        resend: '↩ Renvoyer avec commentaire', note: 'Ton commentaire sur cette image…', cancel: 'Annuler', sendImg: 'Envoyer ↗',
+        resendImg: 'Choisis une image dans la liste pour la renvoyer.', resendHerdr: 'Renvoyer une image ne marche que pour une session qui tourne dans herdr.',
+        key: 'Ouvre le lien complet affiché par « claude-vision --serve » sur EliteBoxTC (il se termine par #k=…).',
+        badKey: 'Clé refusée : rouvre le lien complet affiché par le serveur.', offline: 'EliteBoxTC ne répond pas… nouvel essai en cours' },
+  en: { sessions: 'SESSIONS', none: 'no Claude Code session running', idle: 'idle', busy: 'busy',
+        back: 'Back', you: 'you', claude: 'Claude', pick: 'Tap a session to read its conversation.',
+        write: 'Write to Claude…', hint: 'Send copies your text and opens this session in the Claude app: paste it and send.',
+        hintHerdr: 'herdr session: ↗ sends your text straight to Claude.', sent: 'Sent to Claude.', sending: 'Sending…', sendFail: 'Could not send: ',
+        copied: 'Text copied: paste it in Claude and send.', copyFail: 'Copy failed: select your text and copy it.',
+        agent: 'agent', agents: 'agents', text: 'Text size', noRemote: 'This session is not linked to Remote Control: open it in Claude Desktop to enable it.',
+        gen: 'GENERATED FILES', noFiles: 'No file generated by this session.', loading: 'Loading…', noPreview: 'No preview for this file.',
+        open: 'Open ↗', loadFail: 'File not found on the PC.', now: 'just now', day: 'd', pickFile: 'Tap a file to see it.',
+        resend: '↩ Send back with comment', note: 'Your comment on this image…', cancel: 'Cancel', sendImg: 'Send ↗',
+        resendImg: 'Pick an image in the list to send it back.', resendHerdr: 'Sending an image back only works for a session running in herdr.',
+        key: 'Open the full link printed by "claude-vision --serve" on EliteBoxTC (it ends with #k=…).',
+        badKey: 'Key refused: open the full link printed by the server again.', offline: 'EliteBoxTC is not answering… retrying' },
+};
+let lang = (navigator.language || 'fr').startsWith('fr') ? 'fr' : 'en';
+const T = (k) => TXT[lang][k];
+
+// ── réglages mémorisés ───────────────────────────────────────────────────
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const m = location.hash.match(/k=([0-9a-f]+)/);
+if (m) { store.set('k', m[1]); history.replaceState(null, '', location.pathname); }
+const KEY = store.get('k', '');
+let CID = store.get('cid', '');
+if (!CID) { CID = Math.random().toString(36).slice(2) + Date.now().toString(36); store.set('cid', CID); }
+let acc = store.get('acc', 0);
+let sel = store.get('sel', {});           // session choisie, par compte
+let fontCss = store.get('font', 11);      // taille du texte (px CSS)
+let state = null;
+
+const msg = document.getElementById('msg');
+let msgTimer = null;
+function toast(text, ms = 4000) {
+  msg.textContent = text; msg.style.display = 'block';
+  clearTimeout(msgTimer);
+  if (ms) msgTimer = setTimeout(() => (msg.style.display = 'none'), ms);
+}
+
+// ── tracés EGA (bordures, blocs, trames) au pixel près ──────────────────
+const SINGLE = { '─': '0011', '│': '1100', '├': '1101', '┤': '1110', '└': '1001', '┘': '1010', '┌': '0101',
+                 '┐': '0110', '┬': '0111', '┴': '1011', '┼': '1111' };
+const patterns = new Map();
+function ditherPattern(ctx, kind, color, p) {
+  const key = kind + color + p;
+  if (patterns.has(key)) return patterns.get(key);
+  const c = document.createElement('canvas'); c.width = 2 * p; c.height = 2 * p;
+  const g = c.getContext('2d'); g.fillStyle = color;
+  for (let y = 0; y < 2; y++) for (let x = 0; x < 2; x++) {
+    const on = kind === '░' ? (x === 0 && y === 0) : kind === '▒' ? ((x + y) % 2 === 0) : !(x === 1 && y === 1);
+    if (on) g.fillRect(x * p, y * p, p, p);
+  }
+  const pat = ctx.createPattern(c, 'repeat');
+  patterns.set(key, pat);
+  return pat;
+}
+function special(ctx, ch, X, Y, w, h, fg) {
+  const lw = Math.max(1, Math.round(h / 18)), s = Math.floor(lw / 2), e = lw - s;
+  const cx = Math.floor(w / 2), cy = Math.floor(h / 2), d = lw;
+  const R = (xa, ya, xb, yb) => {
+    xa = Math.max(0, Math.min(w, xa)); xb = Math.max(0, Math.min(w, xb));
+    ya = Math.max(0, Math.min(h, ya)); yb = Math.max(0, Math.min(h, yb));
+    if (xb > xa && yb > ya) ctx.fillRect(X + xa, Y + ya, xb - xa, yb - ya);
+  };
+  const hl = (xa, xb, yc) => R(xa, yc - s, xb, yc - s + lw);
+  const vl = (xc, ya, yb) => R(xc - s, ya, xc - s + lw, yb);
+  ctx.fillStyle = fg;
+  const sg = SINGLE[ch];
+  if (sg) {
+    if (sg[0] === '1') vl(cx, 0, cy + e);
+    if (sg[1] === '1') vl(cx, cy - s, h);
+    if (sg[2] === '1') hl(0, cx + e, cy);
+    if (sg[3] === '1') hl(cx - s, w, cy);
+    return true;
+  }
+  switch (ch) {
+    case '═': hl(0, w, cy - d); hl(0, w, cy + d); return true;
+    case '║': vl(cx - d, 0, h); vl(cx + d, 0, h); return true;
+    case '╔': hl(cx - d - s, w, cy - d); vl(cx - d, cy - d - s, h); hl(cx + d - s, w, cy + d); vl(cx + d, cy + d - s, h); return true;
+    case '╗': hl(0, cx + d + e, cy - d); vl(cx + d, cy - d - s, h); hl(0, cx - d + e, cy + d); vl(cx - d, cy + d - s, h); return true;
+    case '╚': vl(cx - d, 0, cy + d + e); hl(cx - d - s, w, cy + d); vl(cx + d, 0, cy - d + e); hl(cx + d - s, w, cy - d); return true;
+    case '╝': vl(cx + d, 0, cy + d + e); hl(0, cx + d + e, cy + d); vl(cx - d, 0, cy - d + e); hl(0, cx - d + e, cy - d); return true;
+    case '╠': vl(cx - d, 0, h); vl(cx + d, 0, cy - d + e); vl(cx + d, cy + d - s, h); hl(cx + d - s, w, cy - d); hl(cx + d - s, w, cy + d); return true;
+    case '╣': vl(cx + d, 0, h); vl(cx - d, 0, cy - d + e); vl(cx - d, cy + d - s, h); hl(0, cx - d + e, cy - d); hl(0, cx - d + e, cy + d); return true;
+    case '╦': hl(0, w, cy - d); hl(0, cx - d + e, cy + d); hl(cx + d - s, w, cy + d); vl(cx - d, cy + d - s, h); vl(cx + d, cy + d - s, h); return true;
+    case '╩': hl(0, w, cy + d); hl(0, cx - d + e, cy - d); hl(cx + d - s, w, cy - d); vl(cx - d, 0, cy - d + e); vl(cx + d, 0, cy - d + e); return true;
+    case '█': R(0, 0, w, h); return true;
+    case '▌': R(0, 0, Math.floor(w / 2), h); return true;
+    case '▐': R(Math.floor(w / 2), 0, w, h); return true;
+    case '▀': R(0, 0, w, Math.floor(h / 2)); return true;
+    case '▄': R(0, Math.floor(h / 2), w, h); return true;
+    case '▁': case '▂': case '▃': case '▅': case '▆': case '▇': {
+      const n = { '▁': 1, '▂': 2, '▃': 3, '▅': 5, '▆': 6, '▇': 7 }[ch];
+      R(0, h - Math.floor(h * n / 8), w, h); return true;
+    }
+    case '░': case '▒': case '▓': {
+      ctx.fillStyle = ditherPattern(ctx, ch, fg, Math.max(1, Math.floor(h / 16)));
+      ctx.fillRect(X, Y, w, h); return true;
+    }
+  }
+  return false;
+}
+const SEG = (window.Intl && Intl.Segmenter) ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+const graphemes = (t) => SEG ? Array.from(SEG.segment(t), (x) => x.segment) : Array.from(t);
+
+// ── écrans rendus par le serveur ─────────────────────────────────────────
+class Screen {
+  constructor(id, view, every) {
+    this.canvas = document.getElementById(id); this.ctx = this.canvas.getContext('2d');
+    this.view = view; this.every = every; this.last = 0; this.busy = false; this.hash = '';
+    this.canvas.addEventListener('pointerdown', (e) => { this.down = { x: e.clientX, y: e.clientY, t: Date.now() }; });
+    this.canvas.addEventListener('pointerup', (e) => this.tap(e));
+  }
+  measure() {
+    const dpr = window.devicePixelRatio || 1;
+    const r = this.canvas.getBoundingClientRect();
+    const W = Math.max(1, Math.round(r.width * dpr)), H = Math.max(1, Math.round(r.height * dpr));
+    this.canvas.width = W; this.canvas.height = H;
+    this.fs = Math.round(fontCss * dpr);
+    this.font = `${this.fs}px 'DejaVu Sans Mono', 'Droid Sans Mono', 'Noto Sans Mono', ui-monospace, monospace`;
+    this.ctx.font = this.font;
+    const mt = this.ctx.measureText('M');
+    this.cw = Math.max(4, Math.round(mt.width));
+    this.ch = Math.max(8, Math.round(this.fs * 1.22));
+    const asc = mt.fontBoundingBoxAscent || this.fs * 0.8, desc = mt.fontBoundingBoxDescent || this.fs * 0.2;
+    this.base = Math.round((this.ch - (asc + desc)) / 2 + asc);
+    this.cols = Math.max(20, Math.floor(W / this.cw));
+    this.rows = Math.max(10, Math.floor(H / this.ch));
+    this.adv = mt.width;
+    // grille collée en haut à gauche : la 1re rangée (bandeau) tombe pile sur les barres HTML
+    this.ox = 0;
+    this.oy = 0;
+    this.hash = '';
+    this.ctx.fillStyle = '#000'; this.ctx.fillRect(0, 0, W, H);
+  }
+  visible() {
+    const r = this.canvas.getBoundingClientRect();
+    return r.right > 4 && r.left < window.innerWidth - 4 && !document.hidden;
+  }
+  url(path, extra = '') {
+    const sid = sel[acc] || '';
+    return `${path}?k=${KEY}&c=${CID}&view=${this.view}&acc=${acc}&cols=${this.cols}&rows=${this.rows}&sid=${encodeURIComponent(sid)}${extra}`;
+  }
+  async tick(now) {
+    if (this.busy || now - this.last < this.every || !this.visible()) return;
+    this.busy = true; this.last = now;
+    try {
+      const r = await fetch(this.url('api/frame', `&h=${this.hash}`), { cache: 'no-store' });
+      if (r.status === 403) { toast(T('badKey'), 0); return; }
+      offline(false);
+      if (!r.ok) return;
+      const f = await r.json();
+      if (f.same || f.cols !== this.cols || f.rows !== this.rows) return;
+      this.hash = f.h; this.draw(f.lines);
+    } catch { offline(true); } finally { this.busy = false; }
+  }
+  draw(lines) {
+    const { ctx, cw, ch, ox, oy } = this;
+    ctx.font = this.font; ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    lines.forEach((runs, y) => {
+      let x = 0, last = '#000'; const Y = oy + y * ch;
+      for (const [text, fg, bg] of runs) {
+        last = bg;
+        const gs = graphemes(text);
+        ctx.fillStyle = bg; ctx.fillRect(ox + x * cw, Y, gs.length * cw, ch);
+        for (const g of gs) {
+          if (g !== ' ' && !special(ctx, g, ox + x * cw, Y, cw, ch, fg)) {
+            ctx.fillStyle = fg; ctx.fillText(g, ox + x * cw, Y + this.base);
+          }
+          x++;
+        }
+      }
+      // reste de la largeur (moins d'une cellule) : même fond que le bout de la rangée
+      const end = ox + x * cw;
+      if (end < this.canvas.width) { ctx.fillStyle = last; ctx.fillRect(end, Y, this.canvas.width - end, ch); }
+    });
+  }
+  async tap(e) {
+    const d = this.down; this.down = null;
+    if (!d || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 12 || Date.now() - d.t > 450 || this.view !== 'main') return;
+    const r = this.canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+    const col = Math.floor(((e.clientX - r.left) * dpr - this.ox) / this.cw);
+    const row = Math.floor(((e.clientY - r.top) * dpr - this.oy) / this.ch);
+    try {
+      const res = await (await fetch(this.url('api/tap', `&col=${col}&row=${row}`), { method: 'POST' })).json();
+      if (res.sid) { choose(res.sid); }
+    } catch {}
+  }
+}
+const screens = [new Screen('cv-map', 'map', 200), new Screen('cv-main', 'main', 500)];
+
+let failures = 0;
+function offline(bad) {
+  failures = bad ? failures + 1 : 0;
+  if (failures === 3) toast(T('offline'), 0);
+  if (!bad && msg.textContent === T('offline')) msg.style.display = 'none';
+}
+
+// ── sessions, comptes, boutons ───────────────────────────────────────────
+function account() { return state && state.accounts[acc] ? state.accounts[acc] : null; }
+function current() {
+  const a = account(); if (!a) return null;
+  return a.sessions.find((s) => s.id === sel[acc]) || a.sessions.find((s) => s.id === a.default) || a.sessions[0] || null;
+}
+function choose(sid) {
+  sel[acc] = sid; store.set('sel', sel);
+  screens.forEach((s) => (s.hash = '', s.last = 0));
+  genLast = 0;
+  render();
+}
+function setAcc(i) {
+  acc = i; store.set('acc', acc);
+  screens.forEach((s) => (s.hash = '', s.last = 0));
+  genLast = 0;
+  render();
+}
+function el(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'style') n.style.cssText = v; else if (k.startsWith('on')) n.addEventListener(k.slice(2), v); else n.setAttribute(k, v);
+  }
+  for (const c of kids) n.append(c);
+  return n;
+}
+let lastSig = '';
+function render() {
+  if (!state) return;
+  const cur0 = current();
+  const sig = JSON.stringify([state.accounts.map((a) => [a.short, a.color, a.sessions]), acc, cur0 && cur0.id, fontCss, lang]);
+  if (sig === lastSig) return;
+  lastSig = sig;
+  const accs = document.getElementById('accs'); accs.textContent = '';
+  state.accounts.forEach((a, i) => {
+    const on = i === acc;
+    accs.append(el('button', { class: 'acc', style: on ? `background:${a.color};color:#fff;border-color:${a.color}` : `color:${a.color};border-color:${a.color}`,
+      onclick: () => setAcc(i) }, a.short));
+  });
+  const cur = current();
+  document.getElementById('claude').className = cur && cur.remote ? '' : 'off';
+  const list = document.getElementById('list'); list.textContent = '';
+  const a = account();
+  hbar(document.getElementById('ls-head'), T('sessions'), el('span', { class: 'c' }, a ? a.short : ''));
+  if (convSid === null) hbar(document.getElementById('cv-head'), 'CONVERSATION');
+  if (!genHash) hbar(document.getElementById('gn-head'), T('gen'));
+  if (!a || !a.sessions.length) list.append(el('div', { style: 'color:#555' }, T('none')));
+  (a ? a.sessions : []).forEach((s) => {
+    const top = el('div', { class: 'top' },
+      el('span', { class: s.busy ? 'busy' : 'idle' }, s.busy ? '●' : '○'),
+      el('span', { class: 'name' }, s.name));
+    if (s.remote) top.append(el('a', { href: s.remote, target: '_blank', rel: 'noopener', onclick: (e) => e.stopPropagation() }, 'Claude ↗'));
+    const meta = el('div', { class: 'meta' }, el('span', { class: 'proj' }, s.project), ` · ${s.model || '—'} · ${s.agents} ${s.agents === 1 ? T('agent') : T('agents')} · ${s.busy ? T('busy') : T('idle')}`);
+    const isSel = cur && cur.id === s.id;
+    // la session choisie : fond à la couleur du compte, comme la ligne sélectionnée de Claude Vision
+    list.append(el('div', { class: 'item' + (isSel ? ' sel' : ''),
+      style: `border-left-color:${s.busy ? '#55ff55' : '#555'}${isSel ? `;background:${ACCENTS[acc % ACCENTS.length]}` : ''}`,
+      onclick: () => openConv(s.id) }, top, meta));
+  });
+  document.getElementById('cv-text').placeholder = T('write');
+  paintMirror();
+  setHint();
+  const opts = el('div', { class: 'opts' }, T('text'),
+    el('button', { onclick: () => zoom(-1) }, '−'), el('span', {}, String(fontCss)), el('button', { onclick: () => zoom(1) }, '+'));
+  list.append(opts);
+  dots();
+}
+function zoom(step) {
+  fontCss = Math.max(7, Math.min(20, fontCss + step)); store.set('font', fontCss);
+  screens.forEach((s) => s.measure()); barVars(); lastSig = ''; render();
+}
+// ── barres de titre ──────────────────────────────────────────────────────
+const ACCENTS = ['#0000aa', '#aa0000', '#00aa00', '#00aaaa', '#aa00aa', '#aa5500'];
+function hbar(node, title, ...rest) {
+  node.textContent = '';
+  node.style.background = ACCENTS[acc % ACCENTS.length];
+  // « ▌TITRE▐ » à la colonne 1, comme les bandeaux de Vision et de la carte
+  node.append(' ', el('span', { class: 'lb' }), el('span', { class: 'y' }, title), el('span', { class: 'rb' }), ' ', ...rest);
+}
+
+// ── conversation ─────────────────────────────────────────────────────────
+let convHash = '', convSid = null, convBusy = false, convLast = 0;
+const cvMsgs = document.getElementById('cv-msgs');
+const hhmm = (ms) => { const d = new Date(ms); return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }); };
+// bas de la boîte d'écriture : envoi direct (herdr) ou copie + app Claude
+function setHint() {
+  const a = account(), sid = convSid || (current() && current().id);
+  const s = a && a.sessions.find((x) => x.id === sid);
+  document.getElementById('cv-hint').textContent = s && s.herdr ? T('hintHerdr') : T('hint');
+}
+function openConv(sid) {
+  choose(sid); convSid = sid; convHash = ''; convLast = 0; setHint();
+  cvMsgs.textContent = '';
+  goto(3);                       // plein écran, plié comme déplié
+  convTick(performance.now(), true);
+}
+function convVisible() {
+  const r = document.getElementById('conv').getBoundingClientRect();
+  return r.right > 4 && r.left < window.innerWidth - 4 && !document.hidden;
+}
+// session herdr : on montre l'écran réel du terminal (questions en attente comprises)
+function convSession() {
+  const a = account(), sid = convSid || (current() && current().id);
+  return a && a.sessions.find((x) => x.id === sid);
+}
+const KEYS = [['↑', 'up'], ['↓', 'down'], ['⏎', 'enter'], ['Ctrl⏎', 'ctrl+enter'], ['Esc', 'esc'], ['1', '1'], ['2', '2'], ['3', '3'], ['4', '4']];
+const cvKeys = document.getElementById('cv-keys');
+KEYS.forEach(([label, k]) => cvKeys.append(el('button', { onclick: () => pressKey(k) }, label)));
+async function pressKey(k) {
+  const s = convSession(); if (!s || !s.herdr) return;
+  try {
+    const r = await (await fetch(`api/keys?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(s.id)}`, { method: 'POST', body: k })).json();
+    if (r.error) toast(T('sendFail') + r.error);
+  } catch {}
+  convLast = 0; setTimeout(() => convTick(performance.now(), true), 300);
+}
+let termFont = store.get('termFont', 12);
+function termZoom(step) {
+  termFont = Math.max(7, Math.min(24, termFont + step)); store.set('termFont', termFont);
+  document.documentElement.style.setProperty('--tf', `${termFont}px`);
+}
+termZoom(0);
+document.getElementById('tz-m').addEventListener('click', () => termZoom(-1));
+document.getElementById('tz-p').addEventListener('click', () => termZoom(1));
+// Le bas de l'écran de Claude Code (boîte ❯, statut 👤 / ⏩, « until auto-compact »)
+// fait double emploi avec la zone d'écriture : on l'enlève quand on le reconnaît.
+function trimPrompt(lines) {
+  const txt = lines.map((runs) => runs.map((r) => r[0]).join(''));
+  const isSep = (t) => /^\s*[─━]{8}/.test(t);
+  // La liste des agents en cours s'affiche sous le statut : la boîte peut donc être
+  // loin du bas. On cherche la dernière boîte « séparateur, ❯ …, séparateur ».
+  let a = -1;
+  for (let i = txt.length - 1; i >= Math.max(1, txt.length - 40) && a < 0; i--) {
+    if (!/^\s*❯/.test(txt[i]) || !isSep(txt[i - 1])) continue;
+    for (let j = i + 1; j < Math.min(txt.length, i + 12); j++) if (isSep(txt[j])) { a = i - 1; break; }
+  }
+  if (a < 0) return lines;
+  if (a > 0 && /^\s{20,}\S/.test(txt[a - 1]) && /auto-compact|context/i.test(txt[a - 1])) a--;
+  while (a > 0 && !txt[a - 1].trim()) a--;
+  return lines.slice(0, a);
+}
+// lignes de segments [texte, couleur, fond, gras] ("" = couleur par défaut)
+function drawTerm(lines) {
+  const atBottom = cvMsgs.scrollHeight - cvMsgs.scrollTop - cvMsgs.clientHeight < 60;
+  const pre = el('pre', { class: 'term' });
+  lines = trimPrompt(lines);
+  for (const runs of lines) {
+    const text = runs.map((r) => r[0]).join('');
+    if (/^[\s─━═]+$/.test(text) && /[─━═]{8}/.test(text)) { pre.append(el('span', { class: 'sep' })); continue; }
+    for (const [t, fg, bg, b] of runs) {
+      if (!fg && !bg && !b) { pre.append(t); continue; }
+      const sp = el('span', b ? { class: 'b' } : {}, t);
+      if (fg) sp.style.color = fg;
+      if (bg) sp.style.background = bg;
+      pre.append(sp);
+    }
+    pre.append('\n');
+  }
+  cvMsgs.textContent = ''; cvMsgs.append(pre);
+  if (atBottom || !cvMsgs.dataset.term) cvMsgs.scrollTop = cvMsgs.scrollHeight;
+  cvMsgs.dataset.term = '1';
+}
+async function convTick(now, force = false) {
+  const hs = convSession();
+  const herdr = !!(hs && hs.herdr);
+  cvKeys.style.display = herdr ? 'flex' : 'none';
+  document.getElementById('cv-zoom').style.display = herdr ? 'flex' : 'none';
+  if (!force && (convBusy || now - convLast < (herdr ? 1200 : 2000) || !convVisible())) return;
+  const cur = current();
+  const sid = convSid || (cur && cur.id);
+  if (!sid) { cvMsgs.textContent = T('pick'); return; }
+  convBusy = true; convLast = now;
+  if (herdr) {
+    try {
+      const r = await fetch(`api/term?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(sid)}&h=${convHash}`, { cache: 'no-store' });
+      if (!r.ok) return;
+      const c = await r.json();
+      if (c.same) return;
+      if (c.error) { toast(T('sendFail') + c.error); return; }
+      convHash = c.h;
+      hbar(document.getElementById('cv-head'), 'CONVERSATION',
+        el('span', { class: c.busy ? 'g' : 'd' }, c.busy ? '● ' : '○ '), el('span', {}, c.name), el('span', { class: 'd' }, ` · herdr ${c.term}`));
+      drawTerm(c.lines);
+    } catch { offline(true); } finally { convBusy = false; }
+    return;
+  }
+  delete cvMsgs.dataset.term;
+  try {
+    const r = await fetch(`api/conv?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(sid)}&h=${convHash}`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const c = await r.json();
+    if (c.same) return;
+    convHash = c.h;
+    hbar(document.getElementById('cv-head'), 'CONVERSATION',
+      el('span', { class: c.busy ? 'g' : 'd' }, c.busy ? '● ' : '○ '), el('span', {}, c.name));
+    const atBottom = cvMsgs.scrollHeight - cvMsgs.scrollTop - cvMsgs.clientHeight < 60;
+    cvMsgs.textContent = '';
+    for (const m of c.msgs) {
+      const d = el('div', { class: `m ${m.r}` });
+      if (m.r === 'user' || m.r === 'claude') d.append(el('span', { class: 'w' }, `${m.r === 'user' ? T('you') : T('claude')} · ${hhmm(m.t)}`));
+      d.append(m.r === 'tool' ? `⚙ ${m.x}` : m.r === 'agent' ? `◆ ${m.x}` : m.x);
+      cvMsgs.append(d);
+    }
+    if (atBottom || force) cvMsgs.scrollTop = cvMsgs.scrollHeight;
+  } catch { offline(true); } finally { convBusy = false; }
+}
+// ── fichiers générés (à droite de la conversation) ───────────────────────
+// Ce que Claude a écrit, modifié ou produit dans la session : la liste, un aperçu en
+// bas ; toucher une image la charge depuis le PC, la retoucher l'ouvre en grand.
+let genHash = '', genSid = null, genBusy = false, genLast = 0, genFiles = [], genSel = null, genShown = '';
+const gnList = document.getElementById('gn-list'), gnBox = document.getElementById('gn-pbox'), gnTitle = document.getElementById('gn-ptitle');
+const isImg = (f) => f.mime.startsWith('image/');
+const fileUrl = (f, extra = '') => `api/file?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(genSid)}&p=${encodeURIComponent(f.p)}&v=${f.m}${extra}`;
+function ago(ms) {
+  const s = (Date.now() - ms) / 1000;
+  if (s < 60) return T('now');
+  if (s < 3600) return `${Math.round(s / 60)}min`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}${T('day')}`;
+}
+const fsize = (n) => n < 1024 ? `${n} o` : n < 1048576 ? `${Math.round(n / 1024)} Ko` : `${(n / 1048576).toFixed(1)} Mo`;
+function genVisible() {
+  const r = document.getElementById('gen').getBoundingClientRect();
+  return r.right > 4 && r.left < window.innerWidth - 4 && !document.hidden;
+}
+// fichier montré dans l'aperçu : celui qu'on a touché, sinon la plus récente image
+function genCurrent() {
+  return genFiles.find((f) => f.p === genSel) || genFiles.find(isImg) || null;
+}
+function genList() {
+  const cur = genCurrent();
+  gnList.textContent = '';
+  if (!genFiles.length) gnList.append(el('div', { class: 'gn-empty' }, T('noFiles')));
+  for (const f of genFiles) {
+    const on = cur && cur.p === f.p;
+    // ▣ image · ≡ autre fichier ; magenta : créé, gris : modifié
+    gnList.append(el('div', { class: 'gf' + (on ? ' sel' : ''), style: on ? `background:${ACCENTS[acc % ACCENTS.length]}` : '',
+      onclick: () => { if (on && isImg(f)) { openBig(f); return; } genSel = f.p; genList(); genPreview(); } },
+      el('span', { class: 'ic' + (f.tool === 'Write' || f.tool === 'Bash' ? ' new' : '') }, isImg(f) ? '▣' : '≡'),
+      el('span', { class: 'n' }, f.n), el('span', { class: 'd' }, f.d.split('/').pop()), el('span', { class: 't' }, ago(f.at))));
+  }
+}
+async function genPreview() {
+  const f = genCurrent(), key = f ? `${genSid}|${f.p}|${f.m}` : '';
+  if (key === genShown) return;
+  genShown = key;
+  genFoot(false);
+  gnTitle.textContent = ''; gnBox.textContent = '';
+  if (!f) { gnTitle.append(el('span', { class: 'n' }, '')); gnBox.append(el('div', { class: 'gn-empty' }, genFiles.length ? T('pickFile') : '')); return; }
+  gnTitle.append(el('span', { class: 'n' }, `${f.n} · ${fsize(f.s)}`));
+  if (isImg(f)) gnTitle.append(el('button', { onclick: () => openBig(f) }, '⛶'));
+  gnTitle.append(el('a', { href: fileUrl(f), download: f.n }, '⇩'));
+  const wait = el('div', { class: 'gn-empty' }, T('loading'));
+  gnBox.append(wait);
+  const fail = () => { if (genShown === key) wait.textContent = T('loadFail'); };
+  if (isImg(f)) {
+    const img = el('img', { alt: f.n, onclick: () => openBig(f) });
+    img.onload = () => { if (genShown === key) { gnBox.textContent = ''; gnBox.append(img); } };
+    img.onerror = fail;
+    img.src = fileUrl(f);
+  } else if (f.mime === 'application/octet-stream') {
+    try {
+      const r = await fetch(fileUrl(f, '&text=1'));
+      if (genShown !== key) return;
+      if (r.status === 415) { wait.textContent = T('noPreview'); return; }
+      if (!r.ok) { fail(); return; }
+      const text = await r.text();
+      if (genShown !== key) return;
+      gnBox.textContent = ''; gnBox.append(el('pre', {}, text));
+    } catch { fail(); }
+  } else {
+    // PDF, vidéo : le navigateur du téléphone sait les montrer dans un onglet
+    wait.textContent = '';
+    wait.append(el('a', { href: fileUrl(f), target: '_blank', rel: 'noopener', style: 'color:#55ffff;border:1px solid #55ffff;padding:8px 14px;text-decoration:none' }, T('open')));
+  }
+}
+// bas de l'aperçu : le bouton, ou (ouvert) la zone de commentaire avec Annuler / Envoyer
+const gnFoot = document.getElementById('gn-foot');
+const canResend = (f) => f && /^image\/(png|jpeg|gif|webp)$/.test(f.mime);
+function genFoot(open) {
+  const f = genCurrent(), s = convSession();
+  gnFoot.textContent = '';
+  if (!open) {
+    const ok = canResend(f) && s && s.herdr;
+    gnFoot.append(el('button', { class: ok ? '' : 'off', onclick: () => {
+      if (!canResend(genCurrent())) { toast(T('resendImg')); return; }
+      if (!s || !s.herdr) { toast(T('resendHerdr')); return; }
+      genFoot(true);
+    } }, T('resend')));
+    return;
+  }
+  const note = el('textarea', { id: 'gn-note', rows: '3', placeholder: T('note') });
+  const go = el('button', {}, T('sendImg'));
+  const cancel = el('button', { class: 'x', onclick: () => genFoot(false) }, T('cancel'));
+  go.addEventListener('click', async () => {
+    if (go.disabled) return;
+    go.disabled = cancel.disabled = note.disabled = true; go.textContent = T('sending');
+    try {
+      const r = await fetch(`api/resend?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(genSid)}&p=${encodeURIComponent(f.p)}`, { method: 'POST', body: note.value });
+      const res = await r.json();
+      if (res.ok) {
+        // retour à la conversation pour voir partir le message
+        toast(T('sent'), 2500); genFoot(false); goto(3); convLast = 0; setTimeout(() => convTick(performance.now(), true), 1500);
+        return;
+      }
+      toast(T('sendFail') + (res.error || r.status));
+    } catch { toast(T('sendFail') + 'réseau'); }
+    go.disabled = cancel.disabled = note.disabled = false; go.textContent = T('sendImg');
+  });
+  gnFoot.append(note, cancel, go);
+  note.focus();
+}
+genFoot(false);
+async function genTick(now, force = false) {
+  if (!force && (genBusy || now - genLast < 3000 || !genVisible())) return;
+  const cur = current(), sid = convSid || (cur && cur.id);
+  if (!sid) { gnList.textContent = ''; gnList.append(el('div', { class: 'gn-empty' }, T('pick'))); return; }
+  if (sid !== genSid) { genSid = sid; genHash = ''; genFiles = []; genSel = null; genList(); genPreview(); }
+  genBusy = true; genLast = now;
+  try {
+    const r = await fetch(`api/gen?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(sid)}&h=${genHash}`, { cache: 'no-store' });
+    if (!r.ok || sid !== genSid) return;
+    const g = await r.json();
+    if (g.same) { gnList.querySelectorAll('.t').forEach((n, i) => { if (genFiles[i]) n.textContent = ago(genFiles[i].at); }); return; }
+    genHash = g.h; genFiles = g.files || [];
+    hbar(document.getElementById('gn-head'), T('gen'), el('span', { class: 'c' }, `${genFiles.length} `), el('span', {}, g.name || ''));
+    genList(); genPreview();
+  } catch { offline(true); } finally { genBusy = false; }
+}
+
+// image en grand : ajustée à l'écran ; pincer pour zoomer, un toucher bascule ajustée / ×3
+const big = document.getElementById('big'), bigBox = document.getElementById('big-box'), bigImg = document.getElementById('big-img');
+const bigWait = document.getElementById('big-wait');
+let bigScale = 1, bigFit = 0, pinch = null, bigMoved = false;
+function bigSize(scale, cx, cy) {
+  if (!bigImg.naturalWidth) return;
+  const bw = bigBox.clientWidth, bh = bigBox.clientHeight;
+  bigFit = Math.min(bw, bh * bigImg.naturalWidth / bigImg.naturalHeight);
+  const old = bigImg.clientWidth || bigFit;
+  // le point sous les doigts (ou le centre) reste en place
+  const r = bigImg.getBoundingClientRect(), b = bigBox.getBoundingClientRect();
+  const px = cx === undefined ? b.left + bw / 2 : cx, py = cy === undefined ? b.top + bh / 2 : cy;
+  const fx = (px - r.left) / (r.width || 1), fy = (py - r.top) / (r.height || 1);
+  bigScale = Math.max(1, Math.min(10, scale));
+  const w = Math.floor(bigFit * bigScale), h = Math.floor(w * bigImg.naturalHeight / bigImg.naturalWidth);
+  bigImg.style.width = `${w}px`; bigImg.style.height = `${h}px`;
+  if (w !== old) { bigBox.scrollLeft = fx * w - (px - b.left); bigBox.scrollTop = fy * h - (py - b.top); }
+}
+function openBig(f) {
+  document.getElementById('big-name').textContent = `${f.n} · ${fsize(f.s)}`;
+  const dl = document.getElementById('big-dl'); dl.href = fileUrl(f); dl.download = f.n;
+  bigImg.style.display = 'none'; bigImg.removeAttribute('src'); bigWait.textContent = T('loading'); bigWait.style.display = '';
+  big.style.display = 'flex';
+  bigImg.onload = () => { bigWait.style.display = 'none'; bigImg.style.display = 'block'; bigImg.style.width = ''; bigSize(1); };
+  bigImg.onerror = () => { bigWait.textContent = T('loadFail'); };
+  bigImg.src = fileUrl(f);
+  // le bouton Retour du téléphone ferme l'image
+  if (!(history.state && history.state.big)) history.pushState({ big: 1 }, '');
+}
+function closeBig() { big.style.display = 'none'; bigImg.removeAttribute('src'); }
+window.addEventListener('popstate', closeBig);
+document.getElementById('big-close').addEventListener('click', () => { if (history.state && history.state.big) history.back(); else closeBig(); });
+const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+bigBox.addEventListener('touchstart', (e) => {
+  bigMoved = e.touches.length > 1;
+  if (e.touches.length === 2) pinch = { d: dist(e.touches), s: bigScale };
+}, { passive: true });
+bigBox.addEventListener('touchmove', (e) => {
+  bigMoved = true;
+  if (e.touches.length !== 2 || !pinch) return;
+  e.preventDefault();
+  bigSize(pinch.s * dist(e.touches) / pinch.d, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2);
+}, { passive: false });
+bigBox.addEventListener('touchend', (e) => { if (e.touches.length < 2) pinch = null; }, { passive: true });
+bigImg.addEventListener('click', (e) => { if (!bigMoved) bigSize(bigScale > 1.05 ? 1 : 3, e.clientX, e.clientY); bigMoved = false; });
+window.addEventListener('resize', () => { if (big.style.display === 'flex') bigSize(bigScale); });
+
+const cvText = document.getElementById('cv-text'), cvMirror = document.getElementById('cv-mirror');
+function paintMirror() {
+  const v = cvText.value, pos = cvText.selectionEnd ?? v.length;
+  cvMirror.textContent = '';
+  if (!v) {
+    cvMirror.append(el('span', { class: 'cur' }, ' '), el('span', { class: 'ph' }, cvText.placeholder));
+  } else {
+    const at = v[pos];
+    cvMirror.append(v.slice(0, pos));
+    // bloc sur le caractère sous le curseur (en vidéo inverse), ou un bloc vide en fin de ligne
+    cvMirror.append(el('span', { class: 'cur' }, at && at !== '\n' ? at : ' '));
+    cvMirror.append(v.slice(pos + (at && at !== '\n' ? 1 : 0)));
+    if (at === '\n' || v.endsWith('\n')) cvMirror.append('​');
+  }
+  cvMirror.scrollTop = cvText.scrollTop;
+}
+['input', 'keyup', 'click', 'focus', 'select', 'scroll'].forEach((ev) => cvText.addEventListener(ev, paintMirror));
+document.addEventListener('selectionchange', () => { if (document.activeElement === cvText) paintMirror(); });
+
+document.getElementById('cv-send').addEventListener('click', async () => {
+  const box = document.getElementById('cv-text');
+  const text = box.value.trim();
+  const cur = (state && account()) ? account().sessions.find((s) => s.id === (convSid || (current() && current().id))) : null;
+  if (cur && cur.herdr) {
+    if (!text) return;
+    const compose = document.getElementById('cv-compose'), btn = document.getElementById('cv-send');
+    if (compose.classList.contains('sending')) return;
+    document.getElementById('cv-box').dataset.sending = T('sending');
+    compose.classList.add('sending'); box.disabled = true; btn.disabled = true;
+    try {
+      const r = await fetch(`api/send?k=${KEY}&c=${CID}&acc=${acc}&sid=${encodeURIComponent(cur.id)}`, { method: 'POST', body: text });
+      const res = await r.json();
+      if (res.ok) { toast(T('sent'), 2500); box.value = ''; paintMirror(); convLast = 0; setTimeout(() => convTick(performance.now(), true), 1500); }
+      else toast(T('sendFail') + (res.error || r.status));
+    } catch { toast(T('sendFail') + 'réseau'); }
+    finally { compose.classList.remove('sending'); box.disabled = false; btn.disabled = false; }
+    return;
+  }
+  if (!cur || !cur.remote) { toast(T('noRemote')); return; }
+  if (text) {
+    try { await navigator.clipboard.writeText(text); toast(T('copied')); box.value = ''; paintMirror(); }
+    catch { toast(T('copyFail')); return; }
+  }
+  window.open(cur.remote, '_blank', 'noopener');
+});
+
+async function poll() {
+  if (!KEY) { toast(T('key'), 0); return; }
+  try {
+    const r = await fetch(`api/state?k=${KEY}&c=${CID}`, { cache: 'no-store' });
+    if (r.status === 403) { toast(T('badKey'), 0); return; }
+    state = await r.json(); offline(false);
+    // nouvelle version de l'app sur le serveur : on recharge la page
+    if (state.ui) {
+      if (!window.__ui) window.__ui = state.ui;
+      else if (state.ui !== window.__ui) { location.reload(); return; }
+    }
+    if (state.lang && TXT[state.lang]) lang = state.lang;
+    if (acc >= state.accounts.length) acc = 0;
+    render();
+  } catch { offline(true); }
+}
+
+// ── défilement entre les écrans ──────────────────────────────────────────
+const strip = document.getElementById('strip');
+const panes = () => Array.from(strip.children);
+const wide = () => window.innerWidth >= 700;
+// les écrans n'ont pas tous la même largeur (déplié : Conversation en plein écran) :
+// on se repère à la position de chacun
+function index() {
+  const x = strip.scrollLeft;
+  let best = 0, d = Infinity;
+  panes().forEach((p, i) => { const e = Math.abs(p.offsetLeft - x); if (e < d) { d = e; best = i; } });
+  return best;
+}
+function goto(i, smooth = true) {
+  const ps = panes(), p = ps[Math.max(0, Math.min(ps.length - 1, i))];
+  const max = strip.scrollWidth - strip.clientWidth;
+  strip.scrollTo({ left: Math.min(max, p.offsetLeft), behavior: smooth ? 'smooth' : 'auto' });
+}
+function dots() {
+  const n = panes().length, i = index();
+  document.getElementById('dots').textContent = Array.from({ length: n }, (_, k) => (k === i ? '●' : '○')).join('');
+}
+strip.addEventListener('scroll', () => requestAnimationFrame(dots), { passive: true });
+
+document.getElementById('claude').addEventListener('click', () => {
+  const cur = current();
+  if (cur && cur.remote) window.open(cur.remote, '_blank', 'noopener');
+  else toast(T('noRemote'));
+});
+document.getElementById('fs').addEventListener('click', () => {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else document.documentElement.requestFullscreen().catch(() => {});
+});
+
+let wasWide = null;
+// Barres HTML (Sessions, Conversation) sur la grille exacte du canevas : même taille
+// de police, même hauteur de rangée, même largeur de cellule (espacement des lettres).
+function barVars() {
+  const dpr = window.devicePixelRatio || 1, s = screens[1];
+  const root = document.documentElement.style;
+  root.setProperty('--fs', `${s.fs / dpr}px`);
+  root.setProperty('--ch', `${s.ch / dpr}px`);
+  root.setProperty('--cw', `${s.cw / dpr}px`);
+  root.setProperty('--ls', `${(s.cw - s.adv) / dpr}px`);
+}
+function layout() {
+  screens.forEach((s) => s.measure());
+  barVars();
+  // plié : on commence sur Vision ; déplié : la carte à gauche, Vision à droite
+  if (wasWide !== wide()) goto(wide() ? 0 : 1, false);
+  wasWide = wide();
+  dots();
+}
+window.addEventListener('resize', () => { clearTimeout(window.__rz); window.__rz = setTimeout(layout, 120); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { screens.forEach((s) => (s.hash = '')); poll(); } });
+
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+document.fonts && document.fonts.ready.then(layout);
+layout();
+poll();
+setInterval(poll, 3000);
+(function loop() { const now = performance.now(); screens.forEach((s) => s.tick(now)); convTick(now); genTick(now); setTimeout(loop, 60); })();
+</script>
+</body>
+</html>
