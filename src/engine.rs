@@ -34,6 +34,8 @@ pub struct Engine {
     last_scan: Instant,
     last_tray: Option<Instant>,
     tray: bool,
+    /// onglet actif de Herdr (fenêtre et TUI seulement)
+    herdr: Option<mpsc::Receiver<crate::herdr_focus::Focus>>,
 }
 
 impl Engine {
@@ -97,7 +99,13 @@ impl Engine {
             last_scan: Instant::now(),
             last_tray: None,
             tray: tray && crate::profile::writes_tray(),
+            herdr: None,
         })
+    }
+
+    /// Choisir automatiquement la session de l'onglet Herdr actif.
+    pub fn follow_herdr(&mut self) {
+        self.herdr = Some(crate::herdr_focus::spawn());
     }
 
     /// Intègre les changements de fichiers et les quotas reçus depuis le dernier appel.
@@ -127,6 +135,17 @@ impl Engine {
         if dirty || self.last_poll.elapsed() > Duration::from_millis(1000) {
             self.app.poll();
             self.last_poll = Instant::now();
+        }
+        let focus: Vec<_> = self.herdr.as_ref().map(|rx| rx.try_iter().collect()).unwrap_or_default();
+        for f in focus {
+            // session lancée dans ce terminal de cette instance herdr ; une session sans
+            // instance connue compte pour l'instance par défaut
+            let same = |s: &crate::state::SessionState| {
+                s.info.herdr.as_deref() == Some(f.terminal.as_str()) && s.info.herdr_session == f.session
+            };
+            if let Some(i) = self.app.sessions.iter().position(same) {
+                self.app.selected = i;
+            }
         }
         if self.tray && self.last_tray.map(|t| t.elapsed() >= TRAY_EVERY).unwrap_or(true) {
             self.write_tray();

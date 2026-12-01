@@ -143,6 +143,15 @@ The map is designed for a tall window (150 × 84 cells by default) and adapts to
   in green. `•` dots scroll along active links.
 - The **LOG** at the bottom lists the latest events of the session and its agents.
 
+## Follow the active Herdr tab
+
+With [Herdr](https://herdr.dev), the window (and `--tui`) picks the session of the active tab
+by itself: switch tab or pane in Herdr and Claude Vision moves to the Claude Code session
+running in that terminal, map included. Every open Herdr window is followed
+(`~/.config/herdr-*`, `HC_SESSION` instances too) through `herdr-app status`, a few
+milliseconds every 0.4 s. The selection only changes when the tab changes, so you can still
+pick another session by hand.
+
 ## Web app (phone)
 
 `claude-vision --serve` serves the dashboard and the map to a small installable web app (PWA),

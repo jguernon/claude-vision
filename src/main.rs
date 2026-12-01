@@ -4,6 +4,7 @@ mod ega;
 mod i18n;
 mod engine;
 mod gen;
+mod herdr_focus;
 mod map;
 mod narrow;
 mod serve;
@@ -137,10 +138,11 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    let Some(engine) = engine::Engine::start(true) else {
+    let Some(mut engine) = engine::Engine::start(true) else {
         eprintln!("{}", i18n::t(NO_CONFIG_FR, NO_CONFIG_EN));
         return Ok(());
     };
+    engine.follow_herdr();
     window::run(engine, has("--map"))
 }
 
@@ -149,6 +151,7 @@ fn run_tui() -> Result<()> {
         eprintln!("{}", i18n::t(NO_CONFIG_FR, NO_CONFIG_EN));
         return Ok(());
     };
+    engine.follow_herdr();
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableMouseCapture);
     let res = tui_loop(&mut terminal, &mut engine);

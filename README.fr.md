@@ -148,6 +148,15 @@ La carte est pensée pour une fenêtre haute (150 × 84 cellules par défaut) et
   cyan, agent terminé en vert. Les points `•` défilent sur les liaisons actives.
 - Le **JOURNAL** en bas reprend les derniers événements de la session et de ses agents.
 
+## Suivre l'onglet actif de Herdr
+
+Avec [Herdr](https://herdr.dev), la fenêtre (et `--tui`) choisit toute seule la session de
+l'onglet actif : change d'onglet ou de volet dans Herdr, et Claude Vision passe à la session
+Claude Code qui tourne dans ce terminal, carte comprise. Chaque fenêtre Herdr ouverte est
+suivie (`~/.config/herdr-*`, y compris les instances `HC_SESSION`) par `herdr-app status`,
+quelques millisecondes toutes les 0,4 s. La sélection ne change qu'au moment où l'onglet
+change : tu peux toujours choisir une autre session à la main.
+
 ## App web (téléphone)
 
 `claude-vision --serve` sert le tableau de bord et la carte à une petite app web installable
